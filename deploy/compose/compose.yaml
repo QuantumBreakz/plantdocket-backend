@@ -1,0 +1,35 @@
+# Local development stack. CI reuses it under a per-run project name.
+# Staging/on-site/off-site overlays arrive in Phase 6 (docs/delivery/03-docker-deployment.md).
+# Object storage is added in Phase 3 once the S3-compatible provider is chosen
+# (MinIO no longer publishes community images).
+name: ${COMPOSE_PROJECT_NAME:-plantdocket-dev}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: dev_postgres
+      PD_ENVIRONMENT: ${PD_ENVIRONMENT:-dev}
+      PD_INSTALLATION_ID: ${PD_INSTALLATION_ID:-local-dev}
+    ports: ["${PD_PG_PORT:-55432}:5432"]
+    volumes:
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports: ["1025:1025", "8025:8025"]
+
+  # Heavy signature download; only needed from Phase 3. `docker compose --profile scan up`.
+  clamav:
+    image: clamav/clamav:1.4
+    profiles: [scan]
+    ports: ["3310:3310"]
+
+volumes:
+  pgdata:
