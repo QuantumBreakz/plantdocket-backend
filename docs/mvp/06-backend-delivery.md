@@ -1,6 +1,6 @@
 # MVP Backend Delivery Phases
 
-The `plantdocket-backend` repository holds the independent Go deployables for Library, Transfer API, Transfer Worker, Sharing and Audit. The `plantdocket-web` repository owns the employee website and session edge. The backend publishes the versioned OpenAPI contract. Each repo builds independently, and the release manifest pairs the tested web and backend digests. The [architecture](../architecture/01-system-architecture.md) assigns ownership and the [MVP PRD](../prds/02-onsite-mvp-prd.md) defines acceptance.
+The `plantdocket-backend` repository holds the independent TypeScript (Node.js 24) deployables for Library, Transfer API, Transfer Worker, Sharing and Audit. The `plantdocket-web` repository owns the employee website and session edge. The backend publishes the versioned OpenAPI contract. Each repo builds independently, and the release manifest pairs the tested web and backend digests. The [architecture](../architecture/01-system-architecture.md) assigns ownership and the [MVP PRD](../prds/02-onsite-mvp-prd.md) defines acceptance.
 
 The [backend repository scaffold](../scaffolding/backend.md) owns the precise layout, local entry points, service databases and cross-repository release handoff. Each service owns its migrations, health checks, tests and image.
 
