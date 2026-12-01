@@ -1,0 +1,330 @@
+import type { FastifyRequest } from "fastify";
+import type pg from "pg";
+import { AUTH_HEADER, verifyCaller } from "../../../internal/platform/identity.ts";
+import { buildServer, unauthenticated } from "../../../internal/platform/http.ts";
+import * as catalog from "./catalog.ts";
+import * as store from "./store.ts";
+import * as uploads from "./uploads.ts";
+
+const UUID = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+const uuid = { type: "string", pattern: UUID } as const;
+const params = (...names: string[]) =>
+  ({ type: "object", required: names, properties: Object.fromEntries(names.map((n) => [n, uuid])) }) as const;
+const memberParams = params("workspaceId", "principalId");
+const pageQuery = {
+  cursor: { type: "string", maxLength: 2048 },
+  limit: { type: "integer", minimum: 1, maximum: 100 },
+} as const;
+
+type WsParams = { workspaceId: string };
+type FolderParams = WsParams & { folderId: string };
+
+export type LibraryKeys = { serviceKeys: Record<string, string>; cursorKey: string };
+
+export function buildLibrary(pool: pg.Pool, keys: LibraryKeys, opts: { logger?: boolean } = {}) {
+  const { serviceKeys, cursorKey } = keys;
+  const app = buildServer("library", opts);
+
+  /** Employee calls: a signed caller carrying a principal that is still active (F01-A03). */
+  async function employee(req: FastifyRequest) {
+    const caller = verifyCaller(req.headers[AUTH_HEADER] as string | undefined, serviceKeys);
+    if (!caller?.principalId) throw unauthenticated();
+    const principal = await store.activePrincipal(pool, caller.principalId);
+    if (!principal) throw unauthenticated();
+    return { principal, actor: { type: "employee" as const, id: principal.id, requestId: req.id } };
+  }
+
+  /** Service-only calls (no employee yet), currently from the employee web server. */
+  function webService(req: FastifyRequest) {
+    const caller = verifyCaller(req.headers[AUTH_HEADER] as string | undefined, serviceKeys);
+    if (!caller || caller.service !== "web") throw unauthenticated();
+    return { type: "service" as const, id: "web", requestId: req.id };
+  }
+
+  // ---------- public /v1 (forwarded by the employee web server) ----------
+
+  app.get("/v1/me", async (req) => {
+    const { principal } = await employee(req);
+    return { principal, memberships: await store.listMemberships(pool, principal.id) };
+  });
+
+  app.put<{ Params: { workspaceId: string; principalId: string }; Body: { role: store.Role } }>(
+    "/v1/workspaces/:workspaceId/members/:principalId",
+    {
+      schema: {
+        params: memberParams,
+        body: {
+          type: "object",
+          required: ["role"],
+          additionalProperties: false,
+          properties: { role: { enum: ["viewer", "contributor", "admin"] } },
+        },
+      },
+    },
+    async (req) => {
+      const { actor } = await employee(req);
+      return store.setMembership(pool, req.params.workspaceId, req.params.principalId, req.body.role, actor);
+    },
+  );
+
+  app.delete<{ Params: { workspaceId: string; principalId: string } }>(
+    "/v1/workspaces/:workspaceId/members/:principalId",
+    { schema: { params: memberParams } },
+    async (req, reply) => {
+      const { actor } = await employee(req);
+      await store.removeMembership(pool, req.params.workspaceId, req.params.principalId, actor);
+      return reply.status(204).send();
+    },
+  );
+
+  // ---------- F02 catalog ----------
+
+  const idemKey = (req: FastifyRequest) => req.headers["idempotency-key"] as string | undefined;
+
+  app.get<{ Params: WsParams }>("/v1/workspaces/:workspaceId", { schema: { params: params("workspaceId") } }, async (req) => {
+    const { actor } = await employee(req);
+    return catalog.getWorkspace(pool, req.params.workspaceId, actor);
+  });
+
+  app.get<{ Params: FolderParams }>(
+    "/v1/workspaces/:workspaceId/folders/:folderId",
+    { schema: { params: params("workspaceId", "folderId") } },
+    async (req) => {
+      const { actor } = await employee(req);
+      return catalog.getFolder(pool, req.params.workspaceId, req.params.folderId, actor);
+    },
+  );
+
+  app.post<{ Params: WsParams; Body: { parentId: string; name: string } }>(
+    "/v1/workspaces/:workspaceId/folders",
+    {
+      schema: {
+        params: params("workspaceId"),
+        body: {
+          type: "object",
+          required: ["parentId", "name"],
+          additionalProperties: false,
+          properties: { parentId: uuid, name: { type: "string", maxLength: 1024 } },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { actor } = await employee(req);
+      const folder = await catalog.createFolder(pool, req.params.workspaceId, req.body, actor, idemKey(req));
+      return reply.status(201).send(folder);
+    },
+  );
+
+  app.patch<{ Params: FolderParams; Body: { name: string; recordVersion: number } }>(
+    "/v1/workspaces/:workspaceId/folders/:folderId",
+    {
+      schema: {
+        params: params("workspaceId", "folderId"),
+        body: {
+          type: "object",
+          required: ["name", "recordVersion"],
+          additionalProperties: false,
+          properties: { name: { type: "string", maxLength: 1024 }, recordVersion: { type: "integer", minimum: 1 } },
+        },
+      },
+    },
+    async (req) => {
+      const { actor } = await employee(req);
+      return catalog.renameFolder(pool, req.params.workspaceId, req.params.folderId, req.body, actor);
+    },
+  );
+
+  app.get<{ Params: FolderParams; Querystring: { cursor?: string; limit?: number } }>(
+    "/v1/workspaces/:workspaceId/folders/:folderId/children",
+    { schema: { params: params("workspaceId", "folderId"), querystring: { type: "object", properties: pageQuery } } },
+    async (req) => {
+      const { actor } = await employee(req);
+      return catalog.listChildren(pool, cursorKey, req.params.workspaceId, req.params.folderId, req.query, actor);
+    },
+  );
+
+  app.get<{ Params: WsParams; Querystring: catalog.SearchQuery }>(
+    "/v1/workspaces/:workspaceId/search",
+    {
+      schema: {
+        params: params("workspaceId"),
+        querystring: {
+          type: "object",
+          properties: {
+            ...pageQuery,
+            q: { type: "string", maxLength: 200 },
+            type: { type: "string", maxLength: 200 },
+            from: { type: "string", maxLength: 40 },
+            to: { type: "string", maxLength: 40 },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const { actor } = await employee(req);
+      return catalog.search(pool, cursorKey, req.params.workspaceId, req.query, actor);
+    },
+  );
+
+  // ---------- F08 folder permissions and member administration ----------
+
+  app.get<{ Params: FolderParams }>(
+    "/v1/workspaces/:workspaceId/folders/:folderId/permissions",
+    { schema: { params: params("workspaceId", "folderId") } },
+    async (req) => {
+      const { actor } = await employee(req);
+      return catalog.getPermissions(pool, req.params.workspaceId, req.params.folderId, actor);
+    },
+  );
+
+  app.put<{
+    Params: FolderParams;
+    Body: { policyRevision: number; restricted: boolean; grants: { principalId: string; role: "none" | "viewer" | "contributor" }[]; reason?: string };
+  }>(
+    "/v1/workspaces/:workspaceId/folders/:folderId/permissions",
+    {
+      schema: {
+        params: params("workspaceId", "folderId"),
+        body: {
+          type: "object",
+          required: ["policyRevision", "restricted", "grants"],
+          additionalProperties: false,
+          properties: {
+            policyRevision: { type: "integer", minimum: 0 },
+            restricted: { type: "boolean" },
+            reason: { type: "string", maxLength: 500 },
+            grants: {
+              type: "array",
+              maxItems: 500,
+              items: {
+                type: "object",
+                required: ["principalId", "role"],
+                additionalProperties: false,
+                properties: { principalId: uuid, role: { enum: ["none", "viewer", "contributor"] } },
+              },
+            },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const { actor } = await employee(req);
+      return catalog.setPermissions(pool, req.params.workspaceId, req.params.folderId, req.body, actor);
+    },
+  );
+
+  app.get<{ Params: WsParams }>("/v1/workspaces/:workspaceId/members", { schema: { params: params("workspaceId") } }, async (req) => {
+    const { actor } = await employee(req);
+    return catalog.listMembers(pool, req.params.workspaceId, actor);
+  });
+
+  app.get<{ Params: WsParams; Querystring: { email: string } }>(
+    "/v1/workspaces/:workspaceId/principals",
+    {
+      schema: {
+        params: params("workspaceId"),
+        querystring: { type: "object", required: ["email"], properties: { email: { type: "string", maxLength: 320 } } },
+      },
+    },
+    async (req) => {
+      const { actor } = await employee(req);
+      return catalog.findPrincipal(pool, req.params.workspaceId, req.query.email, actor);
+    },
+  );
+
+  // ---------- internal: Transfer only (F03 upload reservations) ----------
+
+  /** Transfer acting for an employee (who must still be active), or for itself (sweeper). */
+  async function transfer(req: FastifyRequest, needEmployee: boolean) {
+    const caller = verifyCaller(req.headers[AUTH_HEADER] as string | undefined, serviceKeys);
+    if (!caller || caller.service !== "transfer") throw unauthenticated();
+    if (!caller.principalId) {
+      if (needEmployee) throw unauthenticated();
+      return { type: "service" as const, id: "transfer", requestId: req.id };
+    }
+    if (!(await store.activePrincipal(pool, caller.principalId))) throw unauthenticated();
+    return { type: "employee" as const, id: caller.principalId, requestId: req.id };
+  }
+  const uploadParams = params("uploadId");
+
+  app.post<{ Body: uploads.ReserveInput }>(
+    "/internal/v1/uploads",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["uploadId", "workspaceId", "name", "byteSize", "sha256"],
+          additionalProperties: false,
+          properties: {
+            uploadId: uuid,
+            workspaceId: uuid,
+            folderId: uuid,
+            fileId: uuid,
+            expectedEffectiveRevisionId: { anyOf: [uuid, { type: "null" }] },
+            name: { type: "string", maxLength: 1024 },
+            byteSize: { type: "integer", minimum: 1 },
+            sha256: { type: "string", maxLength: 64 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const caller = await transfer(req, true);
+      return reply.status(201).send(await uploads.reserve(pool, req.body, caller as catalog.Employee));
+    },
+  );
+
+  app.post<{ Params: { uploadId: string } }>("/internal/v1/uploads/:uploadId/authorize", { schema: { params: uploadParams } }, async (req) => {
+    const caller = await transfer(req, true);
+    return uploads.authorize(pool, req.params.uploadId, caller as catalog.Employee);
+  });
+
+  app.post<{ Params: { uploadId: string } }>("/internal/v1/uploads/:uploadId/received", { schema: { params: uploadParams } }, async (req) => {
+    return uploads.markReceived(pool, req.params.uploadId, await transfer(req, false));
+  });
+
+  app.post<{ Params: { uploadId: string }; Body: { reason: string } }>(
+    "/internal/v1/uploads/:uploadId/release",
+    {
+      schema: {
+        params: uploadParams,
+        body: { type: "object", required: ["reason"], properties: { reason: { enum: ["canceled", "expired", "rejected", "abandoned"] } } },
+      },
+    },
+    async (req) => uploads.release(pool, req.params.uploadId, req.body.reason, await transfer(req, false)),
+  );
+
+  // ---------- internal: employee web server only, never exposed through the gateway ----------
+
+  app.post<{ Body: { email: string; password: string } }>(
+    "/internal/v1/auth/login",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["email", "password"],
+          additionalProperties: false,
+          properties: { email: { type: "string", maxLength: 320 }, password: { type: "string", maxLength: 256 } },
+        },
+      },
+    },
+    async (req) => ({ principalId: await store.login(pool, req.body.email, req.body.password, webService(req)) }),
+  );
+
+  app.post<{ Body: { token: string; password: string } }>(
+    "/internal/v1/auth/redeem",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["token", "password"],
+          additionalProperties: false,
+          properties: { token: { type: "string", maxLength: 128 }, password: { type: "string", maxLength: 256 } },
+        },
+      },
+    },
+    async (req) => ({ principalId: await store.redeemSecret(pool, req.body.token, req.body.password, webService(req)) }),
+  );
+
+  return app;
+}
