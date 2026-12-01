@@ -1,0 +1,691 @@
+openapi: 3.1.0
+info:
+  title: PlantDocket public API
+  version: 0.3.0
+  description: |
+    Business API consumed by the employee web server (and later the mobile client).
+    The browser never calls it directly: the web server forwards allowed same-origin
+    requests with a signed employee context. Shared rules: docs/specs/00-service-contracts.md.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: http://localhost:8081
+    description: Local Library service (catalog, access)
+  - url: http://localhost:8082
+    description: Local Transfer service (uploads)
+security:
+  - employeeContext: []
+paths:
+  /v1/me:
+    get:
+      operationId: getMe
+      summary: Current principal and active workspace memberships (F01)
+      tags: [access]
+      responses:
+        "200":
+          description: Authorized principal. An active account with no memberships gets an empty list.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Me" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/members/{principalId}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+      - { $ref: "#/components/parameters/PrincipalId" }
+    put:
+      operationId: setMembership
+      summary: Set a member's role (workspace admin only). Identical repeats create no new event.
+      tags: [access]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [role]
+              properties:
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "200":
+          description: Membership as stored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Membership" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    delete:
+      operationId: removeMembership
+      summary: Remove a member (workspace admin only). Removing an absent member succeeds.
+      tags: [access]
+      responses:
+        "204": { description: Removed or already absent }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+    get:
+      operationId: getWorkspace
+      summary: Workspace name, root folder and the caller's role (F02)
+      tags: [catalog]
+      responses:
+        "200":
+          description: Workspace
+          content: { application/json: { schema: { $ref: "#/components/schemas/Workspace" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/folders:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+    post:
+      operationId: createFolder
+      summary: Create a folder (contributor in the parent folder). Optional Idempotency-Key.
+      tags: [catalog]
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [parentId, name]
+              properties:
+                parentId: { type: string, format: uuid }
+                name: { type: string, maxLength: 1024, description: "1-255 characters after trimming; no / \\ or control characters" }
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/FolderCreated" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/folders/{folderId}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+      - { $ref: "#/components/parameters/FolderId" }
+    get:
+      operationId: getFolder
+      summary: Folder details, visible breadcrumbs (concealed ancestors omitted) and the caller's abilities
+      tags: [catalog]
+      responses:
+        "200":
+          description: Folder
+          content: { application/json: { schema: { $ref: "#/components/schemas/Folder" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    patch:
+      operationId: renameFolder
+      summary: Rename by ID with the expected record version (409 version_conflict or name_conflict)
+      tags: [catalog]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, recordVersion]
+              properties:
+                name: { type: string, maxLength: 1024 }
+                recordVersion: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Renamed (or identical repeat)
+          content: { application/json: { schema: { $ref: "#/components/schemas/FolderCreated" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/folders/{folderId}/children:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+      - { $ref: "#/components/parameters/FolderId" }
+    get:
+      operationId: listChildren
+      summary: Authorized children ordered by normalized name then ID. Pending documents only for contributors.
+      tags: [catalog]
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Page
+          content: { application/json: { schema: { $ref: "#/components/schemas/CatalogPage" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/search:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+    get:
+      operationId: searchDocuments
+      summary: Metadata search over effective approved documents the caller can read
+      tags: [catalog]
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 200 }, description: Case-insensitive substring of the name }
+        - { name: type, in: query, schema: { type: string, maxLength: 200 }, description: Exact media type }
+        - { name: from, in: query, schema: { type: string, format: date-time }, description: "Approved at or after, UTC, inclusive" }
+        - { name: to, in: query, schema: { type: string, format: date-time }, description: "Approved before, UTC, exclusive" }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Page
+          content: { application/json: { schema: { $ref: "#/components/schemas/CatalogPage" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/folders/{folderId}/permissions:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+      - { $ref: "#/components/parameters/FolderId" }
+    get:
+      operationId: getFolderPermissions
+      summary: Folder policy for workspace admins (F08). Does not grant content access.
+      tags: [access]
+      responses:
+        "200":
+          description: Policy
+          content: { application/json: { schema: { $ref: "#/components/schemas/FolderPolicy" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    put:
+      operationId: setFolderPermissions
+      summary: Replace inheritance mode and local grants with the expected policy revision (409 stale_policy)
+      tags: [access]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [policyRevision, restricted, grants]
+              properties:
+                policyRevision: { type: integer, minimum: 0 }
+                restricted: { type: boolean }
+                reason: { type: string, maxLength: 500 }
+                grants:
+                  type: array
+                  maxItems: 500
+                  items: { $ref: "#/components/schemas/GrantInput" }
+      responses:
+        "200":
+          description: Policy as stored
+          content: { application/json: { schema: { $ref: "#/components/schemas/FolderPolicy" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/members:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+    get:
+      operationId: listMembers
+      summary: Members of the workspace (admins only)
+      tags: [access]
+      responses:
+        "200":
+          description: Members
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Member" } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/principals:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+    get:
+      operationId: findPrincipal
+      summary: Exact email lookup for admins adding a member; no partial matches
+      tags: [access]
+      parameters:
+        - { name: email, in: query, required: true, schema: { type: string, maxLength: 320 } }
+      responses:
+        "200":
+          description: Principal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [principalId, displayName]
+                properties:
+                  principalId: { type: string, format: uuid }
+                  displayName: { type: string }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/uploads:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+    post:
+      operationId: createUpload
+      summary: Start a resumable upload of a new document (folderId) or a new revision (fileId) (F03)
+      description: |
+        Served by Transfer. Requires an Idempotency-Key; repeating the same request returns the same
+        session (also after a lost response). Size 1-500,000,000 bytes; 413 above. 16 MiB parts.
+      tags: [uploads]
+      servers: [{ url: http://localhost:8082 }]
+      parameters:
+        - { $ref: "#/components/parameters/RequiredIdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, byteSize, sha256]
+              properties:
+                folderId: { type: string, format: uuid, description: Destination folder for a new document }
+                fileId: { type: string, format: uuid, description: Existing document for a new revision }
+                expectedEffectiveRevisionId: { type: [string, "null"], format: uuid, description: Required with fileId; 409 if stale }
+                name: { type: string, maxLength: 1024 }
+                byteSize: { type: integer, minimum: 1, maximum: 500000000 }
+                sha256: { type: string, pattern: "^[0-9a-f]{64}$", description: Hex SHA-256 of the whole file }
+      responses:
+        "201":
+          description: Session (receiving)
+          content: { application/json: { schema: { $ref: "#/components/schemas/UploadSession" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/uploads/{uploadId}:
+    parameters:
+      - { $ref: "#/components/parameters/UploadId" }
+    get:
+      operationId: getUpload
+      summary: Session state and the parts storage has accepted (originator only)
+      tags: [uploads]
+      servers: [{ url: http://localhost:8082 }]
+      responses:
+        "200":
+          description: Session with accepted parts
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/UploadSession" }
+                  - type: object
+                    required: [acceptedParts]
+                    properties:
+                      acceptedParts:
+                        type: array
+                        items:
+                          type: object
+                          required: [partNumber, size, etag]
+                          properties:
+                            partNumber: { type: integer }
+                            size: { type: integer }
+                            etag: { type: string }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    delete:
+      operationId: cancelUpload
+      summary: Cancel a receiving upload; 409 upload_finalized once completion has started
+      tags: [uploads]
+      servers: [{ url: http://localhost:8082 }]
+      responses:
+        "204": { description: Canceled (or already closed) }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/uploads/{uploadId}/parts:sign:
+    parameters:
+      - { $ref: "#/components/parameters/UploadId" }
+    post:
+      operationId: signUploadParts
+      summary: Short-lived (max 5 min) PUT URLs for up to 20 parts. Library rechecks access every time.
+      tags: [uploads]
+      servers: [{ url: http://localhost:8082 }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [partNumbers]
+              properties:
+                partNumbers: { type: array, minItems: 1, maxItems: 20, items: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: Signed part URLs. PUT the exact part bytes; read the ETag response header as the receipt.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [uploadId, expiresInSeconds, parts]
+                properties:
+                  uploadId: { type: string, format: uuid }
+                  expiresInSeconds: { type: integer }
+                  parts:
+                    type: array
+                    items:
+                      type: object
+                      required: [partNumber, size, url]
+                      properties:
+                        partNumber: { type: integer }
+                        size: { type: integer }
+                        url: { type: string, format: uri }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/uploads/{uploadId}:complete:
+    parameters:
+      - { $ref: "#/components/parameters/UploadId" }
+    post:
+      operationId: completeUpload
+      summary: Finish with all part receipts in order. Duplicate requests return the same status.
+      tags: [uploads]
+      servers: [{ url: http://localhost:8082 }]
+      parameters:
+        - { $ref: "#/components/parameters/RequiredIdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [parts]
+              properties:
+                parts:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [partNumber, etag]
+                    properties:
+                      partNumber: { type: integer }
+                      etag: { type: string, maxLength: 200 }
+      responses:
+        "202":
+          description: Accepted; state scan_pending (or finalizing while in progress)
+          content: { application/json: { schema: { $ref: "#/components/schemas/UploadSession" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+components:
+  securitySchemes:
+    employeeContext:
+      type: apiKey
+      in: header
+      name: x-pd-auth
+      description: "Signed caller context `v1.<service>.<principalId>.<exp>.<hmac>` added by the web server."
+  parameters:
+    WorkspaceId:
+      name: workspaceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PrincipalId:
+      name: principalId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    FolderId:
+      name: folderId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string, maxLength: 2048 }
+      description: Opaque cursor from nextCursor. Bound to workspace, caller and filters; valid 15 minutes.
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    UploadId:
+      name: uploadId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    RequiredIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, pattern: "^[A-Za-z0-9_-]{8,128}$" }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      schema: { type: string, pattern: "^[A-Za-z0-9_-]{8,128}$" }
+  schemas:
+    Role:
+      type: string
+      enum: [viewer, contributor, admin]
+    Principal:
+      type: object
+      required: [id, displayName, email]
+      properties:
+        id: { type: string, format: uuid }
+        displayName: { type: string }
+        email: { type: string }
+    WorkspaceMembership:
+      type: object
+      required: [workspaceId, workspaceName, role]
+      properties:
+        workspaceId: { type: string, format: uuid }
+        workspaceName: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+    Me:
+      type: object
+      required: [principal, memberships]
+      properties:
+        principal: { $ref: "#/components/schemas/Principal" }
+        memberships:
+          type: array
+          items: { $ref: "#/components/schemas/WorkspaceMembership" }
+    Membership:
+      type: object
+      required: [workspaceId, principalId, role]
+      properties:
+        workspaceId: { type: string, format: uuid }
+        principalId: { type: string, format: uuid }
+        role: { $ref: "#/components/schemas/Role" }
+    ContentRole:
+      type: string
+      enum: [none, viewer, contributor]
+    Workspace:
+      type: object
+      required: [id, name, rootFolderId, role]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        rootFolderId: { type: string, format: uuid }
+        role: { $ref: "#/components/schemas/Role" }
+    FolderCreated:
+      type: object
+      required: [id, name, recordVersion]
+      properties:
+        id: { type: string, format: uuid }
+        parentId: { type: string, format: uuid }
+        name: { type: string }
+        recordVersion: { type: integer }
+    Folder:
+      type: object
+      required: [id, name, recordVersion, isRoot, restricted, breadcrumbs, access]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        recordVersion: { type: integer }
+        isRoot: { type: boolean }
+        restricted: { type: boolean }
+        breadcrumbs:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+        access:
+          type: object
+          required: [role, canWrite, canAdmin]
+          properties:
+            role: { $ref: "#/components/schemas/ContentRole" }
+            canWrite: { type: boolean }
+            canAdmin: { type: boolean }
+    RevisionSummary:
+      type: object
+      required: [id, number, byteSize, mediaType, approvedAt]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: [integer, "null"] }
+        byteSize: { type: integer }
+        mediaType: { type: [string, "null"] }
+        approvedAt: { type: string, format: date-time }
+    CatalogItem:
+      oneOf:
+        - type: object
+          required: [kind, id, name, recordVersion, updatedAt]
+          properties:
+            kind: { const: folder }
+            id: { type: string, format: uuid }
+            name: { type: string }
+            recordVersion: { type: integer }
+            updatedAt: { type: string, format: date-time }
+        - type: object
+          required: [kind, id, folderId, name, status, category, siteReference, effectiveRevision, updatedAt]
+          properties:
+            kind: { const: document }
+            id: { type: string, format: uuid }
+            folderId: { type: string, format: uuid }
+            name: { type: string }
+            status: { type: string, enum: [approved, pending] }
+            category: { type: [string, "null"] }
+            siteReference: { type: [string, "null"] }
+            effectiveRevision:
+              oneOf:
+                - { $ref: "#/components/schemas/RevisionSummary" }
+                - { type: "null" }
+            updatedAt: { type: string, format: date-time }
+    CatalogPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/CatalogItem" } }
+        nextCursor: { type: [string, "null"] }
+    GrantInput:
+      type: object
+      additionalProperties: false
+      required: [principalId, role]
+      properties:
+        principalId: { type: string, format: uuid }
+        role: { $ref: "#/components/schemas/ContentRole" }
+    FolderPolicy:
+      type: object
+      required: [folderId, name, isRoot, policyRevision, restricted, grants]
+      properties:
+        folderId: { type: string, format: uuid }
+        name: { type: string }
+        isRoot: { type: boolean }
+        policyRevision: { type: integer }
+        restricted: { type: boolean }
+        grants:
+          type: array
+          items:
+            type: object
+            required: [principalId, displayName, role]
+            properties:
+              principalId: { type: string, format: uuid }
+              displayName: { type: string }
+              role: { $ref: "#/components/schemas/ContentRole" }
+    Member:
+      type: object
+      required: [principalId, displayName, email, role, status]
+      properties:
+        principalId: { type: string, format: uuid }
+        displayName: { type: string }
+        email: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        status: { type: string, enum: [pending, active, disabled] }
+    UploadSession:
+      type: object
+      required: [uploadId, workspaceId, state, reason, name, byteSize, sha256, partSize, partCount, candidateId, documentId, expiresAt]
+      properties:
+        uploadId: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        state: { type: string, enum: [initiating, receiving, finalizing, scan_pending, canceled, expired, rejected] }
+        reason: { type: [string, "null"] }
+        name: { type: string }
+        byteSize: { type: integer }
+        sha256: { type: string }
+        partSize: { type: integer }
+        partCount: { type: integer }
+        candidateId: { type: [string, "null"], format: uuid }
+        documentId: { type: [string, "null"], format: uuid }
+        expiresAt: { type: string, format: date-time }
+    Error:
+      type: object
+      required: [code, requestId]
+      properties:
+        code: { type: string, description: Stable machine-readable reason }
+        requestId: { type: string, description: Show to users for support }
+        message: { type: string }
+  responses:
+    BadRequest:
+      description: Malformed input or cursor
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unauthenticated:
+      description: Missing, invalid or expired employee context, or disabled account
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Forbidden:
+      description: Action not allowed on a visible resource
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: Absent or concealed resource
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Conflict:
+      description: State conflict with a stable code, e.g. `last_admin`
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    TooLarge:
+      description: Request or file over the size limit
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unavailable:
+      description: A required authority could not safely decide; retry later
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
