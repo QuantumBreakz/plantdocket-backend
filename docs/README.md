@@ -22,6 +22,7 @@ The first release is factory document control for drawings, diagrams, policies a
 - [CI/CD and release gates](delivery/02-ci-cd-and-release-gates.md) defines pull request verification, candidate build, staging, approval, promotion and rollback.
 - [Docker profiles](delivery/03-docker-deployment.md) and [Kubernetes distributed deployment](delivery/04-kubernetes-deployment.md) define runtime packaging and qualification.
 - [Feature verification matrix](delivery/05-feature-verification.md) maps feature case IDs to release checks.
+- [Implementation status](delivery/06-implementation-status.md) records which acceptance cases pass today and what blocks the rest.
 - [Cost model](costing/07-cost-model.md) owns delivery, staging cost inputs, and site and cloud operating estimates.
 
 ## MVP feature specifications
