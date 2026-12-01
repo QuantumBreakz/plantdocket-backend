@@ -62,14 +62,14 @@ A disconnected future profile needs local identity, DNS, NTP, certificates, regi
 
 ## Off-site primary installation
 
-Install the same release in a customer-approved remote facility or a dedicated hosted environment. Allocate a private segment for the web workload, Go services, PostgreSQL and object endpoint. Use the customer gateway or approved private remote-access service for employee browsers. Apply a separate public guest hostname for the Sharing routes and permit only approved outbound mail, signature updates, backups and telemetry, plus IdP routes when SSO is selected.
+Install the same release in a customer-approved remote facility or a dedicated hosted environment. Allocate a private segment for the web workload, backend services, PostgreSQL and object endpoint. Use the customer gateway or approved private remote-access service for employee browsers. Apply a separate public guest hostname for the Sharing routes and permit only approved outbound mail, signature updates, backups and telemetry, plus IdP routes when SSO is selected.
 
 ```mermaid
 flowchart LR
   E["Employee browser"] --> V["Approved private remote access"]
   G["External recipient"] --> Q["Off-site public guest edge"]
   subgraph F["Dedicated off-site primary"]
-    W["Private employee web"] --> A["Private Go services"]
+    W["Private employee web"] --> A["Private backend services"]
     H["Sharing guest routes"] --> A
     A --> P["Private PostgreSQL"]
     A --> O["Private object storage"]
@@ -118,7 +118,7 @@ flowchart TB
   S -->|Object and audit replication| D
 ```
 
-- Route the employee ALB to the web target group and the public guest ALB to the Sharing target group with guest-only path rules, health checks and draining. The web service reaches Go APIs privately. Tasks use private subnets and scoped IAM roles. Scale web and APIs on requests, latency and saturation. Scale workers on oldest job age, queue depth and throughput. Separate guest streaming resource limits from employee control traffic. [ECS Application Load Balancer](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/alb.html).
+- Route the employee ALB to the web target group and the public guest ALB to the Sharing target group with guest-only path rules, health checks and draining. The web service reaches backend APIs privately. Tasks use private subnets and scoped IAM roles. Scale web and APIs on requests, latency and saturation. Scale workers on oldest job age, queue depth and throughput. Separate guest streaming resource limits from employee control traffic. [ECS Application Load Balancer](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/alb.html).
 - Keep file bytes in private versioned S3 buckets partitioned by purpose and policy. RDS manages its database storage. Fargate uses bounded ephemeral scratch for scans. Use encrypted EBS gp3 for EC2 or EKS persistent block storage only when a workload needs it. EBS volumes are zonal and data failover depends on workload replication or restore. [RDS storage](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html), [EBS attachment](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-attaching-volume.html), [EKS EBS CSI](https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html).
 - For contracted regional recovery, prepare destination VPC and edge, ECR images, secrets, KMS, SES sender and production access, and rerouting controls. Use supported RDS DB instance cross-region automated backups or a tested replica, plus S3 cross-region replication with metrics and independent retained backups. Frankfurt and Ireland are a candidate pair pending latency, residency and cost approval. S3 and RDS progress independently, so verify file and metadata checkpoints together before opening traffic. Conduct a regional drill against the previously agreed 4-hour RTO and 1-hour RPO. [RDS cross-region backup support](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReplicateBackups.html), [S3 replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html), [SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html).
 
