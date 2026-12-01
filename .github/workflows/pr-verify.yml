@@ -1,0 +1,62 @@
+# G1 pull request gate (docs/delivery/02-ci-cd-and-release-gates.md).
+name: pr-verify
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: pd-ci-${{ github.run_id }}
+      PD_ENVIRONMENT: ci
+      PD_INSTALLATION_ID: ci-${{ github.run_id }}
+      PD_LIBRARY_DB_URL: postgres://library_app:dev_library_app@localhost:55432/library
+      PD_LIBRARY_MIGRATE_URL: postgres://library_migrator:dev_library_migrator@localhost:55432/library
+      PD_SERVICE_KEYS: web:ci-web-service-key-not-a-secret-0123456789,transfer:ci-transfer-service-key-not-a-secret-0123
+      PD_TRANSFER_KEY: ci-transfer-service-key-not-a-secret-0123
+      PD_TRANSFER_DB_URL: postgres://transfer_app:dev_transfer_app@localhost:55432/transfer
+      PD_TRANSFER_MIGRATE_URL: postgres://transfer_migrator:dev_transfer_migrator@localhost:55432/transfer
+      PD_CURSOR_KEY: ci-cursor-key-not-a-secret
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm contract:lint
+      - name: Start disposable PostgreSQL
+        run: docker compose -f deploy/compose/compose.yaml up -d --wait postgres
+      - name: Migrator refuses a mismatched environment marker (F10-A01)
+        run: |
+          if PD_ENVIRONMENT=production PD_MIGRATE_URL=$PD_LIBRARY_MIGRATE_URL pnpm -s migrate library; then
+            echo "migrator accepted a mismatched environment"; exit 1
+          fi
+      - name: Migrate
+        run: |
+          PD_MIGRATE_URL=$PD_LIBRARY_MIGRATE_URL pnpm -s migrate library
+          PD_MIGRATE_URL=$PD_TRANSFER_MIGRATE_URL pnpm -s migrate transfer
+      - name: Migrations are idempotent
+        run: |
+          PD_MIGRATE_URL=$PD_LIBRARY_MIGRATE_URL pnpm -s migrate library
+          PD_MIGRATE_URL=$PD_TRANSFER_MIGRATE_URL pnpm -s migrate transfer
+      - run: pnpm -s seed
+      - run: pnpm test
+      - name: Build images
+        run: |
+          docker build --build-arg ENTRY=services/library/src/main.js -t plantdocket-library:ci .
+          docker build --build-arg ENTRY=services/transfer/src/main.js -t plantdocket-transfer-api:ci .
+          docker build --build-arg ENTRY=cmd/migrator/main.js -t plantdocket-migrator:ci .
+      - if: always()
+        run: docker compose -f deploy/compose/compose.yaml down -v
