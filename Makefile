@@ -4,7 +4,7 @@ COMPOSE := docker compose -f deploy/compose/compose.yaml
 -include .env
 export
 
-.PHONY: env doctor install dev-up dev-down dev-reset migrate-dev seed-dev library transfer verify test e2e
+.PHONY: env doctor install dev-up dev-down dev-reset migrate-dev seed-dev library transfer transfer-worker scanner-up purge-trash verify test e2e
 
 env:
 	@test -f .env || cp .env.example .env && echo ".env ready"
@@ -39,6 +39,15 @@ library:
 
 transfer:
 	pnpm transfer
+
+transfer-worker:
+	pnpm transfer:worker
+
+scanner-up:
+	$(COMPOSE) --profile scan up -d --wait clamav
+
+purge-trash:
+	pnpm -s library:cli purge-trash
 
 verify:
 	pnpm -s typecheck && pnpm -s contract:lint && pnpm -s test
