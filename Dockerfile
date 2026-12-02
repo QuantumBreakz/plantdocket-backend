@@ -1,4 +1,5 @@
-# One build, one image per deployable: --build-arg ENTRY=services/library/src/main.js (or cmd/migrator/main.js).
+# One build, one image per deployable: --build-arg ENTRY=services/library/src/main.js
+# (or services/transfer/src/main.js, services/transfer/src/worker-main.js, cmd/migrator/main.js).
 # ponytail: shared Dockerfile with an ENTRY arg; split per service if images need different system packages.
 FROM node:24-alpine AS build
 WORKDIR /src
