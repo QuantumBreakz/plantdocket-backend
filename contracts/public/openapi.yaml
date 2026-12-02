@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PlantDocket public API
-  version: 0.3.0
+  version: 0.4.0
   description: |
     Business API consumed by the employee web server (and later the mobile client).
     The browser never calls it directly: the web server forwards allowed same-origin
@@ -448,6 +448,172 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/files/{fileId}:
+    parameters:
+      - { $ref: "#/components/parameters/FileId" }
+    get:
+      operationId: getDocument
+      summary: Document facts, effective revision, visible breadcrumbs and the caller's abilities (F05)
+      tags: [documents]
+      responses:
+        "200":
+          description: Document
+          content: { application/json: { schema: { $ref: "#/components/schemas/Document" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/files/{fileId}/versions:
+    parameters:
+      - { $ref: "#/components/parameters/FileId" }
+    get:
+      operationId: listVersions
+      summary: Revision history. Viewers see effective and superseded; contributors also see drafts and processing evidence.
+      tags: [documents]
+      responses:
+        "200":
+          description: Versions, newest first
+          content: { application/json: { schema: { $ref: "#/components/schemas/VersionList" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/files/{fileId}/versions/{versionId}:restore:
+    parameters:
+      - { $ref: "#/components/parameters/FileId" }
+      - { $ref: "#/components/parameters/VersionId" }
+    post:
+      operationId: restoreVersion
+      summary: Create a new draft from earlier exact bytes; no approval is inherited (409 stale_effective_revision)
+      tags: [documents]
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedEffectiveRevisionId]
+              properties:
+                expectedEffectiveRevisionId: { type: [string, "null"], format: uuid }
+      responses:
+        "201":
+          description: New draft
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, documentId, number, state, restoredFrom]
+                properties:
+                  id: { type: string, format: uuid }
+                  documentId: { type: string, format: uuid }
+                  number: { type: integer }
+                  state: { type: string, enum: [draft] }
+                  restoredFrom:
+                    type: object
+                    required: [id, number]
+                    properties:
+                      id: { type: string, format: uuid }
+                      number: { type: [integer, "null"] }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/files/{fileId}:trash:
+    parameters:
+      - { $ref: "#/components/parameters/FileId" }
+    post:
+      operationId: trashDocument
+      summary: Hide the document, release its name and close earlier guest grants. Recoverable within retention.
+      tags: [documents]
+      responses:
+        "200":
+          description: Trashed (or already trashed)
+          content: { application/json: { schema: { $ref: "#/components/schemas/DocumentState" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/files/{fileId}:restore-from-trash:
+    parameters:
+      - { $ref: "#/components/parameters/FileId" }
+    post:
+      operationId: restoreFromTrash
+      summary: Reinstate a trashed document (optionally in another folder). 409 name_conflict or retention_expired.
+      tags: [documents]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                folderId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Restored
+          content: { application/json: { schema: { $ref: "#/components/schemas/DocumentState" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/trash:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+    get:
+      operationId: listTrash
+      summary: Trashed documents in folders where the caller is a contributor
+      tags: [documents]
+      responses:
+        "200":
+          description: Trash
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, folderId, trashedAt, trashedBy, purgeAfter]
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                        folderId: { type: string, format: uuid }
+                        trashedAt: { type: string, format: date-time }
+                        trashedBy: { type: [string, "null"] }
+                        purgeAfter: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/files/{fileId}/downloads:
+    parameters:
+      - { $ref: "#/components/parameters/FileId" }
+    post:
+      operationId: authorizeDownload
+      summary: 60-second attachment URL for one exact revision (F06). Omit versionId for the effective copy; send the returned ID on retries.
+      tags: [documents]
+      servers: [{ url: http://localhost:8082 }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                versionId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Download capability
+          content: { application/json: { schema: { $ref: "#/components/schemas/DownloadAuthorization" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 components:
   securitySchemes:
     employeeContext:
@@ -480,6 +646,16 @@ components:
       name: limit
       in: query
       schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    FileId:
+      name: fileId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    VersionId:
+      name: versionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     UploadId:
       name: uploadId
       in: path
@@ -596,7 +772,7 @@ components:
             id: { type: string, format: uuid }
             folderId: { type: string, format: uuid }
             name: { type: string }
-            status: { type: string, enum: [approved, pending] }
+            status: { type: string, enum: [approved, draft, pending], description: "approved: has an effective revision; draft: unapproved clean revisions only; pending: uploading or scanning" }
             category: { type: [string, "null"] }
             siteReference: { type: [string, "null"] }
             effectiveRevision:
@@ -644,6 +820,100 @@ components:
         email: { type: string }
         role: { $ref: "#/components/schemas/Role" }
         status: { type: string, enum: [pending, active, disabled] }
+    Document:
+      type: object
+      required: [id, workspaceId, folderId, name, recordVersion, effectiveRevision, breadcrumbs, access]
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        folderId: { type: string, format: uuid }
+        name: { type: string }
+        recordVersion: { type: integer }
+        effectiveRevision:
+          oneOf:
+            - type: object
+              required: [id, number, byteSize, mediaType, sha256, approvedAt]
+              properties:
+                id: { type: string, format: uuid }
+                number: { type: integer }
+                byteSize: { type: integer }
+                mediaType: { type: [string, "null"] }
+                sha256: { type: string }
+                approvedAt: { type: [string, "null"], format: date-time }
+            - { type: "null" }
+        breadcrumbs:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+        access:
+          type: object
+          required: [role, canWrite, canAdmin]
+          properties:
+            role: { $ref: "#/components/schemas/ContentRole" }
+            canWrite: { type: boolean }
+            canAdmin: { type: boolean }
+    VersionList:
+      type: object
+      required: [documentId, effectiveRevisionId, items]
+      properties:
+        documentId: { type: string, format: uuid }
+        effectiveRevisionId: { type: [string, "null"], format: uuid }
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, number, state, isEffective, byteSize, sha256, mediaType, author, createdAt, registeredAt, approvedAt, restoredFrom, holdReason, downloadable]
+            properties:
+              id: { type: string, format: uuid }
+              number: { type: [integer, "null"] }
+              state: { type: string, enum: [reserved, pending_registration, held, draft, in_review, returned, effective, superseded] }
+              isEffective: { type: boolean }
+              byteSize: { type: integer }
+              sha256: { type: string }
+              mediaType: { type: [string, "null"] }
+              author:
+                type: object
+                required: [id, displayName]
+                properties:
+                  id: { type: string, format: uuid }
+                  displayName: { type: string }
+              createdAt: { type: string, format: date-time }
+              registeredAt: { type: [string, "null"], format: date-time }
+              approvedAt: { type: [string, "null"], format: date-time }
+              restoredFrom:
+                oneOf:
+                  - type: object
+                    required: [id, number]
+                    properties:
+                      id: { type: string, format: uuid }
+                      number: { type: [integer, "null"] }
+                  - { type: "null" }
+              holdReason: { type: [string, "null"] }
+              downloadable: { type: boolean }
+    DocumentState:
+      type: object
+      required: [id, state]
+      properties:
+        id: { type: string, format: uuid }
+        state: { type: string, enum: [active, trashed] }
+        folderId: { type: string, format: uuid }
+    DownloadAuthorization:
+      type: object
+      required: [url, expiresAt, fileId, versionId, number, filename, byteSize, sha256, mediaType]
+      properties:
+        url: { type: string, format: uri, description: Short-lived attachment URL; reuse within its lifetime is possible }
+        expiresAt: { type: string, format: date-time }
+        fileId: { type: string, format: uuid }
+        versionId: { type: string, format: uuid }
+        number: { type: integer }
+        filename: { type: string }
+        byteSize: { type: integer }
+        sha256: { type: string }
+        mediaType: { type: [string, "null"] }
     UploadSession:
       type: object
       required: [uploadId, workspaceId, state, reason, name, byteSize, sha256, partSize, partCount, candidateId, documentId, expiresAt]
