@@ -57,6 +57,34 @@ jobs:
         run: |
           docker build --build-arg ENTRY=services/library/src/main.js -t plantdocket-library:ci .
           docker build --build-arg ENTRY=services/transfer/src/main.js -t plantdocket-transfer-api:ci .
+          docker build --build-arg ENTRY=services/transfer/src/worker-main.js -t plantdocket-transfer-worker:ci .
           docker build --build-arg ENTRY=cmd/migrator/main.js -t plantdocket-migrator:ci .
       - if: always()
         run: docker compose -f deploy/compose/compose.yaml down -v
+
+  # Real ClamAV: INSTREAM framing, EICAR detection and the clamd.conf limits (F04).
+  clamav:
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: pd-clam-${{ github.run_id }}
+      PD_CLAMD_HOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Start ClamAV (signature download takes a few minutes)
+        run: |
+          docker compose -f deploy/compose/compose.yaml --profile scan up -d clamav
+          for i in $(seq 1 90); do
+            if printf 'zPING\0' | nc -w 2 127.0.0.1 3310 2>/dev/null | grep -q PONG; then echo "clamd ready"; exit 0; fi
+            sleep 10
+          done
+          docker compose -f deploy/compose/compose.yaml logs clamav | tail -50
+          exit 1
+      - run: pnpm exec tsx --test tests/scanner.test.ts
+      - if: always()
+        run: docker compose -f deploy/compose/compose.yaml --profile scan down -v
