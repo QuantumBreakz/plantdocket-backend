@@ -8,7 +8,10 @@
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
+  CopyObjectCommand,
   CreateMultipartUploadCommand,
+  DeleteObjectCommand,
+  GetObjectCommand,
   HeadObjectCommand,
   ListPartsCommand,
   S3Client,
@@ -26,6 +29,21 @@ export interface ObjectStore {
   complete(key: string, uploadId: string, parts: { partNumber: number; etag: string }[]): Promise<void>;
   abort(key: string, uploadId: string): Promise<void>;
   head(key: string): Promise<{ size: number } | null>;
+  /** Stream an object's bytes (scan input, copy verification). */
+  read(key: string): Promise<AsyncIterable<Uint8Array>>;
+  /** Server-side copy to a new immutable key. */
+  copy(fromKey: string, toKey: string): Promise<void>;
+  remove(key: string): Promise<void>;
+  /** Short-lived GET URL that downloads as an attachment with a safe filename. */
+  signGet(key: string, expiresInSeconds: number, filename: string): Promise<string>;
+}
+
+/** RFC 6266 attachment header with an ASCII fallback and a UTF-8 filename*. */
+export function attachment(filename: string): string {
+  const clean = filename.replace(/[\p{Cc}"\\/]/gu, "_").slice(0, 200) || "download";
+  const ascii = clean.replace(/[^\x20-\x7e]/g, "_");
+  const ext = encodeURIComponent(clean).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${ext}`;
 }
 
 export const unquote = (etag: string) => etag.replace(/^"|"$/g, "");
@@ -103,6 +121,24 @@ export function s3Store(cfg: S3Config): ObjectStore {
         if (isMissing(err)) return null;
         throw err;
       }
+    },
+    async read(key) {
+      const out = await client.send(new GetObjectCommand({ Bucket, Key: key }));
+      if (!out.Body) throw new Error("storage returned no body");
+      return out.Body as AsyncIterable<Uint8Array>;
+    },
+    async copy(fromKey, toKey) {
+      await client.send(new CopyObjectCommand({ Bucket, Key: toKey, CopySource: `${Bucket}/${encodeURIComponent(fromKey).replace(/%2F/g, "/")}` }));
+    },
+    async remove(key) {
+      await client.send(new DeleteObjectCommand({ Bucket, Key: key }));
+    },
+    signGet(key, expiresIn, filename) {
+      return getSignedUrl(
+        client,
+        new GetObjectCommand({ Bucket, Key: key, ResponseContentDisposition: attachment(filename), ResponseCacheControl: "private, no-store" }),
+        { expiresIn },
+      );
     },
   };
 }
