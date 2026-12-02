@@ -4,6 +4,34 @@ Backend planning for a browser-based factory document control system. It covers 
 
 Web repository: [plantdocket-web](https://github.com/QuantumBreakz/plantdocket-web).
 
+## Getting started
+
+TypeScript on Node.js 24 (Fastify, PostgreSQL), pnpm and Docker. File storage is Cloudflare R2 (S3 API).
+
+```bash
+nvm use                       # Node 24 from .nvmrc
+pnpm install
+make env doctor               # create .env from .env.example and check tools
+make dev-up migrate-dev seed-dev
+make library                  # Library on http://127.0.0.1:8081
+make transfer                 # Transfer (uploads) on http://127.0.0.1:8082
+make verify                   # typecheck, contract lint, tests (needs the dev stack)
+```
+
+Seeded accounts are `<admin|engineer|maintenance|reader|outsider|disabled>@plantdocket.test`; the shared dev password is in `scripts/seed-dev.ts`. Plant North is seeded with folders, approved documents and a restricted HR folder. Operator commands: `pnpm library:cli provision|reset|disable|enable|rename|set-email|workspace`. `make dev-reset` wipes local data and reseeds. Tests add their own randomly named fixtures to the dev database.
+
+Uploads need R2: set the `PD_S3_*` keys in `.env`, run `pnpm r2:cors` once per bucket, and restart Transfer. Without them, uploads return `503 storage_unavailable`. See [implementation status](docs/delivery/06-implementation-status.md) for which acceptance cases run where.
+
+| Path | Purpose |
+| --- | --- |
+| `contracts/public/openapi.yaml` | Public `/v1` contract the web pins (`plantdocket-web` runs `pnpm contract:sync`) |
+| `contracts/internal/` | Service-only routes, never exposed through a gateway |
+| `services/library/` | Accounts, memberships, folders, search, folder permissions, upload reservations and quota |
+| `services/transfer/` | Resumable uploads: sessions, part signing, completion, cancel/expiry sweeper, scan-job handoff |
+| `internal/platform/` | Error body, request IDs, signed caller identity, cursors, outbox, environment marker |
+| `cmd/migrator/` | Per-service migrations; refuses a database whose environment marker does not match |
+| `deploy/compose/` | Local/CI stack: PostgreSQL (one database per service) and Mailpit (ClamAV under the `scan` profile) |
+
 ## Planning documents
 
 - [Master Documents](docs/README.md)

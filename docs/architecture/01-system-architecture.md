@@ -2,7 +2,7 @@
 
 **Working baseline · 23 November 2026**
 
-The MVP is a factory document control website for floor plans, electrical and panel diagrams, engineering designs, HR policies and office documents. The core record is an immutable document revision with remarks and departmental decisions. The effective approved copy changes only after its final required approval. A separate guest origin serves specifically invited approved revisions. The same web and Go workloads run in either installation profile.
+The MVP is a factory document control website for floor plans, electrical and panel diagrams, engineering designs, HR policies and office documents. The core record is an immutable document revision with remarks and departmental decisions. The effective approved copy changes only after its final required approval. A separate guest origin serves specifically invited approved revisions. The same web and TypeScript service workloads run in either installation profile.
 
 The attached reference diagrams supply the long-term capability inventory and domain boundaries. This plan sets the service boundaries, release order, and deployment profiles for implementation. The initial sizing basis remains 10 employees, 20 invited recipients, three concurrent uploads, 500 MB per file, 50 GB starting storage, and 10 GB monthly net growth.
 
@@ -36,10 +36,10 @@ flowchart LR
 | --- | --- | --- |
 | Gateway | TLS, routing, request size policy, rate limits, correlation IDs, and exposure by hostname | Customer proxy locally/on-site, AWS ALB and edge policy in AWS |
 | Employee web | Private workspace, named-user sign-in, server-held session and same-origin forwarding of allowed API requests | Independent web deployment with scoped session state |
-| Library | Memberships, folders, immutable revisions, remarks, approval templates and decisions, effective revision, quotas, authorization and trash | Go service and its PostgreSQL database. Final approval, effective pointer and audit outbox commit together. |
-| Transfer | Resumable upload sessions, multipart state, object verification and signing, quarantine, scan/draft-registration jobs, and storage reconciliation | Go API and Go worker with ClamAV. They share the Transfer database and hold separate storage roles. |
-| Sharing | Guest grants, hashed invitation tokens, emailed OTP challenges, guest sessions, revocation, and guest download delivery | Go service and its PostgreSQL database. It serves a small server-rendered guest page. |
-| Audit | Durable, deduplicated events, authorized export, and verification of retained archive batches | Go service and its PostgreSQL database or archive projection. Archive writes use separate credentials. |
+| Library | Memberships, folders, immutable revisions, remarks, approval templates and decisions, effective revision, quotas, authorization and trash | Node.js service and its PostgreSQL database. Final approval, effective pointer and audit outbox commit together. |
+| Transfer | Resumable upload sessions, multipart state, object verification and signing, quarantine, scan/draft-registration jobs, and storage reconciliation | Node.js API and Node.js worker with ClamAV. They share the Transfer database and hold separate storage roles. |
+| Sharing | Guest grants, hashed invitation tokens, emailed OTP challenges, guest sessions, revocation, and guest download delivery | Node.js service and its PostgreSQL database. It serves a small server-rendered guest page. |
+| Audit | Durable, deduplicated events, authorized export, and verification of retained archive batches | Node.js service and its PostgreSQL database or archive projection. Archive writes use separate credentials. |
 | Account authority | Named people and current authentication status | Site-managed accounts as the baseline, with customer SSO when selected |
 
 One PostgreSQL server can host separate databases in the initial profile. Each service uses its own credentials and migrations and reads other service data through contracts. Workers can run with several replicas while preserving lease ownership. The proposed GitHub repositories are `plantdocket-web` and `plantdocket-backend`. The backend publishes versioned OpenAPI and the web repo pins the compatible contract. Build and version artifacts independently and test the combined release manifest. See the [backend delivery plan](../mvp/06-backend-delivery.md) and [GitHub naming](../prds/01-product-positioning.md).

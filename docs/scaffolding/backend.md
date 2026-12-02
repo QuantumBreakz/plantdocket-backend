@@ -2,21 +2,21 @@
 
 **Repository.** `QuantumBreakz/plantdocket-backend`
 
-**Scope.** The Go services, versioned API contracts, isolated test stack, installation profiles and operator runbooks. The [system architecture](../architecture/01-system-architecture.md) and [MVP scope](../mvp/01-scope.md) govern service ownership and delivery.
+**Scope.** The TypeScript (Node.js 24) services, versioned API contracts, isolated test stack, installation profiles and operator runbooks. The [system architecture](../architecture/01-system-architecture.md) and [MVP scope](../mvp/01-scope.md) govern service ownership and delivery.
 
 ## Proposed code and operational layout
 
-Use one Go module and independently build each service and worker. Each service owns its internal packages, migrations and runtime credentials. Keep shared packages limited to technical concerns such as transport, telemetry and test support.
+Use one TypeScript package (pnpm, Fastify, `pg`) and independently build each service and worker as its own image from the shared Dockerfile. Each service owns its internal packages, migrations and runtime credentials. Keep shared packages limited to technical concerns such as transport, telemetry and test support.
 
 ```text
 plantdocket-backend/
   README.md
   Architecture.md
-  go.mod
-  go.sum
+  package.json, pnpm-lock.yaml     one TypeScript package, Node 24 (.nvmrc)
+  tsconfig.json                    strict type checking; tsx runs sources in dev
   Makefile                         repository command entry points
+  Dockerfile                       one build, ENTRY build arg selects the deployable
   cmd/migrator/                    controlled service migration entry point
-  Dockerfile.migrator              signed migration image input
   docs/                            scope, PRD, specs, scaffolds and verification
   contracts/
     public/openapi.yaml             web and future mobile business contract
@@ -24,27 +24,18 @@ plantdocket-backend/
     fixtures/                      compatibility and sanitized contract examples
   services/
     library/
-      cmd/library/                 catalog, authorization and document workflow
-      internal/
+      src/                         catalog, authorization and document workflow (main.ts, cli.ts)
       migrations/
-      Dockerfile
     transfer/
-      cmd/transfer-api/            sessions, receipts and signed operations
-      cmd/transfer-worker/         scanner, draft registration and reconciliation
-      internal/
+      src/api/                     sessions, receipts and signed operations
+      src/worker/                  scanner, draft registration and reconciliation
       migrations/
-      Dockerfile.api
-      Dockerfile.worker
     sharing/
-      cmd/sharing/                 employee share controls and separate guest origin
-      internal/
+      src/                         employee share controls and separate guest origin
       migrations/
-      Dockerfile
     audit/
-      cmd/audit/                   ingestion, exports and archive verification
-      internal/
+      src/                         ingestion, exports and archive verification
       migrations/
-      Dockerfile
   internal/platform/               shared transport, identity and telemetry support
   deploy/
     compose/                       base plus local, CI, stage and primary profiles
@@ -93,7 +84,7 @@ These are interface names for implementation. Development and CI use disposable 
 ## Cross-repository and release handoff
 
 1. Validate and publish the OpenAPI artifact with a version and content digest. Keep internal service routes, credential examples and real fixture data outside the public contract. Review breaking changes in both repositories.
-2. Build candidate images for the web, Go services, worker and migrator. Record exact image digests, both commits, compatible schema range, deployment profile, SBOM and signature evidence. The backend repository owns the combined release manifest.
+2. Build candidate images for the web, backend services, worker and migrator. Record exact image digests, both commits, compatible schema range, deployment profile, SBOM and signature evidence. The backend repository owns the combined release manifest.
 3. On staging, run version-checked migrations and then the browser/API journey. Check approval ordering, revocation, misrouted guest requests, three parallel 500 MB uploads, replay, and coherent backup and restore. Record evidence per installation profile.
 4. Qualify on-site and off-site primary targets with the same signed image set. The chosen primary serves production and uses an independent recovery destination. Promote the accepted digests through the protected release gate and retain a schema-compatible rollback plan.
 

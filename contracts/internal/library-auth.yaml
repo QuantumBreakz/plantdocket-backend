@@ -1,0 +1,66 @@
+openapi: 3.1.0
+info:
+  title: Library internal auth (employee web server only)
+  version: 0.1.0
+  description: |
+    Service-only routes. Never routed through any gateway. Caller signs
+    `x-pd-auth: v1.web.-.<exp>.<hmac>` with its service key.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: http://localhost:8081
+security:
+  - serviceContext: []
+paths:
+  /internal/v1/auth/login:
+    post:
+      operationId: verifyLogin
+      summary: Verify site-managed credentials. Neutral 401 on any failure; locks after 5 failures for 15 minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, maxLength: 320 }
+                password: { type: string, maxLength: 256 }
+      responses:
+        "200": { $ref: "#/components/responses/Principal" }
+        "401": { description: invalid_credentials or caller not authenticated }
+  /internal/v1/auth/redeem:
+    post:
+      operationId: redeemSecret
+      summary: Redeem a one-time activation or reset secret and set the password (15-128 chars).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string, maxLength: 128 }
+                password: { type: string, maxLength: 256 }
+      responses:
+        "200": { $ref: "#/components/responses/Principal" }
+        "400": { description: invalid_token or password_policy }
+        "401": { description: Caller not authenticated }
+components:
+  securitySchemes:
+    serviceContext:
+      type: apiKey
+      in: header
+      name: x-pd-auth
+  responses:
+    Principal:
+      description: Verified principal
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [principalId]
+            properties:
+              principalId: { type: string, format: uuid }
