@@ -4,6 +4,7 @@ import { AUTH_HEADER, verifyCaller } from "../../../internal/platform/identity.t
 import { buildServer, unauthenticated } from "../../../internal/platform/http.ts";
 import * as catalog from "./catalog.ts";
 import * as store from "./store.ts";
+import * as revisions from "./revisions.ts";
 import * as uploads from "./uploads.ts";
 
 const UUID = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
@@ -232,6 +233,61 @@ export function buildLibrary(pool: pg.Pool, keys: LibraryKeys, opts: { logger?: 
     },
   );
 
+  // ---------- F05 documents, history, restore and trash ----------
+  // `([0-9a-f-]{36})::verb` keeps the colon verb out of the parameter (POST /v1/files/{id}:trash).
+
+  type FileParams = { fileId: string };
+  const fileParams = params("fileId");
+
+  app.get<{ Params: FileParams }>("/v1/files/:fileId", { schema: { params: fileParams } }, async (req) => {
+    const { actor } = await employee(req);
+    return revisions.getDocument(pool, req.params.fileId, actor);
+  });
+
+  app.get<{ Params: FileParams }>("/v1/files/:fileId/versions", { schema: { params: fileParams } }, async (req) => {
+    const { actor } = await employee(req);
+    return revisions.listVersions(pool, req.params.fileId, actor);
+  });
+
+  app.post<{ Params: FileParams & { versionId: string }; Body: { expectedEffectiveRevisionId: string | null } }>(
+    "/v1/files/:fileId/versions/:versionId([0-9a-f-]{36})::restore",
+    {
+      schema: {
+        params: params("fileId", "versionId"),
+        body: {
+          type: "object",
+          required: ["expectedEffectiveRevisionId"],
+          additionalProperties: false,
+          properties: { expectedEffectiveRevisionId: { anyOf: [uuid, { type: "null" }] } },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { actor } = await employee(req);
+      const restored = await revisions.restoreVersion(pool, req.params.fileId, req.params.versionId, req.body, actor, idemKey(req));
+      return reply.status(201).send(restored);
+    },
+  );
+
+  app.post<{ Params: FileParams }>("/v1/files/:fileId([0-9a-f-]{36})::trash", { schema: { params: fileParams } }, async (req) => {
+    const { actor } = await employee(req);
+    return revisions.trashDocument(pool, req.params.fileId, actor);
+  });
+
+  app.post<{ Params: FileParams; Body: { folderId?: string } }>(
+    "/v1/files/:fileId([0-9a-f-]{36})::restore-from-trash",
+    { schema: { params: fileParams, body: { type: "object", additionalProperties: false, properties: { folderId: uuid } } } },
+    async (req) => {
+      const { actor } = await employee(req);
+      return revisions.restoreFromTrash(pool, req.params.fileId, req.body ?? {}, actor);
+    },
+  );
+
+  app.get<{ Params: WsParams }>("/v1/workspaces/:workspaceId/trash", { schema: { params: params("workspaceId") } }, async (req) => {
+    const { actor } = await employee(req);
+    return revisions.listTrash(pool, req.params.workspaceId, actor);
+  });
+
   // ---------- internal: Transfer only (F03 upload reservations) ----------
 
   /** Transfer acting for an employee (who must still be active), or for itself (sweeper). */
@@ -292,6 +348,66 @@ export function buildLibrary(pool: pg.Pool, keys: LibraryKeys, opts: { logger?: 
       },
     },
     async (req) => uploads.release(pool, req.params.uploadId, req.body.reason, await transfer(req, false)),
+  );
+
+  // ---------- internal: Transfer only (F04 drafts and holds, F05 purge, F06 download decisions) ----------
+
+  const candidateParams = params("candidateId");
+
+  app.post<{ Params: { candidateId: string }; Body: revisions.DraftInput }>(
+    "/internal/v1/candidates/:candidateId/draft",
+    {
+      schema: {
+        params: candidateParams,
+        body: {
+          type: "object",
+          required: ["objectKey", "byteSize", "sha256", "scan"],
+          additionalProperties: false,
+          properties: {
+            objectKey: { type: "string", maxLength: 512 },
+            byteSize: { type: "integer", minimum: 1 },
+            sha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
+            scan: { type: "object" },
+          },
+        },
+      },
+    },
+    async (req) => revisions.registerDraft(pool, req.params.candidateId, req.body, await transfer(req, false)),
+  );
+
+  app.post<{ Params: { candidateId: string }; Body: { reason: string } }>(
+    "/internal/v1/candidates/:candidateId/hold",
+    { schema: { params: candidateParams, body: { type: "object", required: ["reason"], properties: { reason: { type: "string" } } } } },
+    async (req) =>
+      revisions.holdCandidate(pool, req.params.candidateId, revisions.validateHoldReason(req.body.reason), await transfer(req, false)),
+  );
+
+  app.post<{ Body: { fileId: string; versionId?: string } }>(
+    "/internal/v1/downloads/authorize",
+    {
+      schema: {
+        body: { type: "object", required: ["fileId"], additionalProperties: false, properties: { fileId: uuid, versionId: uuid } },
+      },
+    },
+    async (req) => revisions.authorizeDownload(pool, req.body, (await transfer(req, true)) as catalog.Employee),
+  );
+
+  app.post<{ Body: { limit?: number } }>(
+    "/internal/v1/purges/claim",
+    { schema: { body: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 100 } } } } },
+    async (req) => {
+      await transfer(req, false);
+      return revisions.claimPurges(pool, req.body?.limit ?? 20);
+    },
+  );
+
+  app.post<{ Params: { purgeId: string } }>(
+    "/internal/v1/purges/:purgeId/done",
+    { schema: { params: params("purgeId") } },
+    async (req, reply) => {
+      await revisions.completePurge(pool, req.params.purgeId, await transfer(req, false));
+      return reply.status(204).send();
+    },
   );
 
   // ---------- internal: employee web server only, never exposed through the gateway ----------

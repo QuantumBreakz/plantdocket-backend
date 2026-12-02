@@ -25,11 +25,16 @@ services:
     image: axllent/mailpit:v1.27
     ports: ["1025:1025", "8025:8025"]
 
-  # Heavy signature download; only needed from Phase 3. `docker compose --profile scan up`.
+  # Scanner for the Transfer worker (F04). First start downloads signatures (several minutes).
+  # `docker compose --profile scan up -d clamav`
   clamav:
-    image: clamav/clamav:1.4
+    image: clamav/clamav-debian:1.4 # multi-arch (amd64, arm64); clamav/clamav is amd64-only
     profiles: [scan]
     ports: ["3310:3310"]
+    volumes:
+      - ./clamd.conf:/etc/clamav/clamd.conf:ro
+      - clamdb:/var/lib/clamav
 
 volumes:
   pgdata:
+  clamdb:

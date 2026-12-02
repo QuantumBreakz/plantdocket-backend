@@ -205,11 +205,13 @@ type Row = {
   media_type: string | null;
   approved_at: Date | null;
   parent_id: string | null;
+  has_draft: boolean;
 };
 
 const ROW_SELECT = `
   n.id, n.kind, n.name, n.name_key, n.state, n.category, n.site_reference, n.updated_at, n.record_version, n.parent_id,
-  r.id AS rev_id, r.number AS rev_number, r.byte_size, r.media_type, r.approved_at`;
+  r.id AS rev_id, r.number AS rev_number, r.byte_size, r.media_type, r.approved_at,
+  EXISTS (SELECT 1 FROM revisions d WHERE d.document_id = n.id AND d.state IN ('draft', 'in_review', 'returned')) AS has_draft`;
 
 function toItem(r: Row) {
   return r.kind === "folder"
@@ -219,7 +221,8 @@ function toItem(r: Row) {
         id: r.id,
         folderId: r.parent_id!,
         name: r.name,
-        status: r.rev_id ? ("approved" as const) : ("pending" as const),
+        // approved: has an effective revision; draft: only unapproved clean revisions; pending: still uploading or scanning
+        status: r.rev_id ? ("approved" as const) : r.has_draft ? ("draft" as const) : ("pending" as const),
         category: r.category,
         siteReference: r.site_reference,
         effectiveRevision: r.rev_id
@@ -266,7 +269,7 @@ export async function listChildren(
   const { rows } = await pool.query<Row>(
     `SELECT ${ROW_SELECT}
        FROM nodes n LEFT JOIN revisions r ON r.id = n.effective_revision_id
-      WHERE n.parent_id = $1 AND n.state <> 'trashed'
+      WHERE n.parent_id = $1 AND n.state IN ('active', 'pending')
         AND (n.kind = 'document' OR n.id = ANY($2::uuid[]))
         AND (n.kind = 'folder' OR n.effective_revision_id IS NOT NULL OR $3)
         AND (n.name_key, n.id) > ($4, $5::uuid)
