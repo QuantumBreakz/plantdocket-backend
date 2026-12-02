@@ -4,6 +4,7 @@ import { buildServer, unauthenticated } from "../../../internal/platform/http.ts
 import { AUTH_HEADER, verifyCaller } from "../../../internal/platform/identity.ts";
 import type { LibraryClient } from "./library.ts";
 import type { ObjectStore } from "./storage.ts";
+import { downloadService } from "./downloads.ts";
 import { transferService, type CreateInput } from "./uploads.ts";
 
 const UUID = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
@@ -15,6 +16,7 @@ export type TransferDeps = { serviceKeys: Record<string, string>; library: Libra
 export function buildTransfer(pool: pg.Pool, deps: TransferDeps, opts: { logger?: boolean } = {}) {
   const app = buildServer("transfer", opts);
   const svc = transferService(pool, deps.library, deps.store);
+  const downloads = downloadService(pool, deps.library, deps.store, app.log);
 
   /** Employee requests forwarded by the web server. Library rechecks the person on every authority call. */
   function employee(req: FastifyRequest) {
@@ -102,6 +104,18 @@ export function buildTransfer(pool: pg.Pool, deps: TransferDeps, opts: { logger?
     await svc.cancel(req.params.uploadId, employee(req));
     return reply.status(204).send();
   });
+
+  // F06: POST /v1/files/{fileId}/downloads
+  app.post<{ Params: { fileId: string }; Body: { versionId?: string } }>(
+    "/v1/files/:fileId/downloads",
+    {
+      schema: {
+        params: { type: "object", required: ["fileId"], properties: { fileId: uuid } },
+        body: { type: "object", additionalProperties: false, properties: { versionId: uuid } },
+      },
+    },
+    async (req) => downloads.authorize(req.params.fileId, req.body?.versionId, employee(req)),
+  );
 
   return { app, sweep: svc.sweep };
 }
