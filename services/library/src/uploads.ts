@@ -75,7 +75,7 @@ export async function reserve(pool: pg.Pool, input: ReserveInput, caller: Employ
           "SELECT id, parent_id, effective_revision_id, state FROM nodes WHERE id = $1 AND workspace_id = $2 AND kind = 'document' FOR UPDATE",
           [input.fileId, input.workspaceId],
         );
-        if (!doc || doc.state === "trashed") throw notFound();
+        if (!doc || doc.state !== "active") throw notFound();
         requireRole(access, doc.parent_id, "contributor");
         if ((input.expectedEffectiveRevisionId ?? null) !== doc.effective_revision_id) {
           throw conflict("stale_effective_revision", "This document has a newer approved revision. Refresh and try again.");
