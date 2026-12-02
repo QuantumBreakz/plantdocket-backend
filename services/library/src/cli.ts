@@ -7,8 +7,10 @@
  *   library:cli disable <email> | enable <email>
  *   library:cli rename <email> <display name> | set-email <email> <new email>
  *   library:cli workspace <name> <admin email>
+ *   library:cli purge-trash   (queue purges for documents past trash retention)
  */
 import { assertEnvironment, createPool, env } from "../../../internal/platform/db.ts";
+import * as revisions from "./revisions.ts";
 import * as store from "./store.ts";
 
 const [cmd, a, ...rest] = process.argv.slice(2);
@@ -30,10 +32,12 @@ try {
     console.log(`principal ${await store.updateAccount(pool, a, { displayName: rest.join(" ") }, actor)} renamed`);
   } else if (cmd === "set-email" && a && rest[0]) {
     console.log(`principal ${await store.updateAccount(pool, a, { email: rest[0] }, actor)} now signs in as ${rest[0]}`);
+  } else if (cmd === "purge-trash") {
+    console.log(JSON.stringify(await revisions.queuePurges(pool, { type: "service", id: "operator-cli" })));
   } else if (cmd === "workspace" && a && rest[0]) {
     console.log(`workspace ${await store.createWorkspace(pool, a, rest[0], actor)}`);
   } else {
-    console.error("usage: provision <email> <name> | reset <email> | disable|enable <email> | rename <email> <name> | set-email <email> <new> | workspace <name> <admin-email>");
+    console.error("usage: provision <email> <name> | reset <email> | disable|enable <email> | rename <email> <name> | set-email <email> <new> | workspace <name> <admin-email> | purge-trash");
     process.exitCode = 2;
   }
 } catch (err) {
