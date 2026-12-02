@@ -9,6 +9,17 @@ import { AUTH_HEADER, signCaller } from "../../../internal/platform/identity.ts"
 export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => Promise<{ status: number; json(): Promise<unknown> }>;
 
 export type Reservation = { uploadId: string; candidateId: string; documentId: string; folderId: string; reservedUntil: string; state: string };
+export type DownloadDecision = {
+  workspaceId: string;
+  fileId: string;
+  versionId: string;
+  number: number;
+  name: string;
+  objectKey: string;
+  byteSize: number;
+  sha256: string;
+  mediaType: string | null;
+};
 
 export function libraryClient(baseUrl: string, signingKey: string, doFetch: Fetch = (u, i) => fetch(u, { ...i, signal: AbortSignal.timeout(10_000) })) {
   async function call<T>(path: string, principalId: string | null, body: unknown, requestId?: string): Promise<T> {
@@ -40,6 +51,18 @@ export function libraryClient(baseUrl: string, signingKey: string, doFetch: Fetc
     received: (uploadId: string) => call<Reservation>(`/internal/v1/uploads/${uploadId}/received`, null, {}),
     release: (uploadId: string, reason: "canceled" | "expired" | "rejected" | "abandoned") =>
       call<Reservation>(`/internal/v1/uploads/${uploadId}/release`, null, { reason }),
+    // F04
+    registerDraft: (candidateId: string, body: { objectKey: string; byteSize: number; sha256: string; scan: Record<string, unknown> }) =>
+      call<{ candidateId: string; documentId: string; number: number; state: string }>(`/internal/v1/candidates/${candidateId}/draft`, null, body),
+    hold: (candidateId: string, reason: string) => call<{ state: string }>(`/internal/v1/candidates/${candidateId}/hold`, null, { reason }),
+    // F06
+    authorizeDownload: (body: { fileId: string; versionId?: string }, principalId: string, requestId?: string) =>
+      call<DownloadDecision>("/internal/v1/downloads/authorize", principalId, body, requestId),
+    // F05 purge
+    claimPurges: (limit: number) => call<{ items: { id: string; objectKey: string }[] }>("/internal/v1/purges/claim", null, { limit }),
+    completePurge: async (id: string) => {
+      await call<unknown>(`/internal/v1/purges/${id}/done`, null, {});
+    },
   };
 }
 
