@@ -10,11 +10,12 @@
     "library": "tsx watch services/library/src/main.ts",
     "library:cli": "tsx services/library/src/cli.ts",
     "transfer": "tsx watch services/transfer/src/main.ts",
+    "transfer:worker": "tsx watch services/transfer/src/worker-main.ts",
     "r2:cors": "tsx scripts/r2-cors.ts",
     "migrate": "tsx cmd/migrator/main.ts",
     "seed": "tsx scripts/seed-dev.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
     "contract:lint": "redocly lint contracts/public/openapi.yaml",
     "build": "tsc -p tsconfig.build.json"
   },
