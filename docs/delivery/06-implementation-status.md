@@ -26,11 +26,11 @@
 | F06-A01–A07 | Passed against the storage double (bytes and SHA-256 compared). A04 malformed-range behaviour is the provider's and needs R2; A07 covers signing failure (the audit-write failure leg is not simulated) | `scan-versions-download.test.ts`; browser download leg with `PD_TEST_R2=1` |
 | F08-A01, A02, A04, A05, A07 | Passed | `tests/catalog.test.ts`; browser: `library.spec.ts` |
 | F08-A03 | Passed (draft registration rechecks the uploader's current permission) | `scan-versions-download.test.ts` |
-| F08-A08 | Signing and download legs passed. Guest stream and review legs wait for F07/F12 | `uploads.test.ts`, `scan-versions-download.test.ts` |
-| F08-A06 | Waits for F12 step decisions | — |
+| F08-A08 | Signing, download and F12 review legs passed. Guest stream leg waits for F07 | `uploads.test.ts`, `scan-versions-download.test.ts`, `remarks-approvals.test.ts` |
+| F08-A06 | Passed (revoking folder access blocks active review step and conceals decision) | `tests/remarks-approvals.test.ts` |
 | F10-A01 | Passed (migrator and services refuse a mismatched environment marker; CI checks it) | `library-access.test.ts`, `pr-verify` |
-| F11-A01–A06 | Passed (document/revision scope, reader concealment, linked corrections, idempotency, remarks never approve) | `tests/remarks-approvals.test.ts` |
-| F12-A01–A12 | Passed (multi-step templates, routing precedence, review queue, self-approval block, return with reason, cancel, atomic release) | `tests/remarks-approvals.test.ts` |
+| F11-A01–A06 | Passed (document/revision scope, reader concealment, linked corrections, plain-text rendering, idempotency, remarks never approve) | `tests/remarks-approvals.test.ts`; browser: `plantdocket-web/tests/browser/remarks-approvals.spec.ts` (Chromium, Firefox) |
+| F12-A01–A12 | Passed (multi-step templates, versioning, routing precedence, review queue, self-approval block, return with reason, cancel, trash cancel, atomic release) | `tests/remarks-approvals.test.ts`; browser: `plantdocket-web/tests/browser/remarks-approvals.spec.ts` (Chromium, Firefox) |
 | F07, F09, F10 (rest) | Not started | — |
 
 ## Enabling the R2 cases
@@ -44,6 +44,5 @@ Use separate buckets and tokens per environment (dev, CI, staging, production). 
 
 ## Known follow-ups
 
-- Approval (F12) is what makes a draft effective. Until Phase 4, effective revisions in dev come from the seed.
-- Trash closes reviews once F12 submissions exist (marked in `revisions.ts`).
 - Held staging objects stay in quarantine; a retention policy for them is a site decision.
+- Phases 5–6 (F07 approved guest sharing, F09 audit export, F10 site operations) are next on the roadmap.

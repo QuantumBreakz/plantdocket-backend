@@ -298,4 +298,212 @@ describe("F12 multi-step revision approval and review queue", () => {
     assert.equal(staleDecision.statusCode, 409);
     assert.equal(staleDecision.json().code, "review_closed");
   });
+
+  it("F12-A05/A06/A08/A09 & F08-A06/A08: idempotent/racing decisions, held submit block, template v2 snapshot, trash cancel, and live revocation", async () => {
+    // Dedicated subfolder to test folder-level routing & revocation cleanly
+    const subFolderRes = await app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${ws.id}/folders`,
+      headers: fx.as(admin),
+      payload: { parentId: ws.root, name: `Approval-Edge-${fx.run}` },
+    });
+    assert.equal(subFolderRes.statusCode, 201);
+    const subFolderId = subFolderRes.json().id as string;
+
+    // Create template v1 (Step 1: Admin -> Step 2: Maint) and assign to subfolder
+    const tpl = await app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${ws.id}/approval-templates`,
+      headers: fx.as(admin),
+      payload: {
+        name: `Edge-Route-${fx.run}`,
+        steps: [
+          { name: "Engineering", approvers: [admin] },
+          { name: "Maintenance", approvers: [maint] },
+        ],
+      },
+    });
+    assert.equal(tpl.statusCode, 201);
+    const templateId = tpl.json().id as string;
+    const v1Id = tpl.json().versionId as string;
+    const a1 = await app.inject({
+      method: "PUT",
+      url: `/v1/workspaces/${ws.id}/approval-template-assignments/folder/${subFolderId}`,
+      headers: fx.as(admin),
+      payload: { templateVersionId: v1Id, expectedRevision: 0 },
+    });
+    assert.equal(a1.statusCode, 200);
+
+    // F12-A08: held revision cannot be submitted for review
+    const heldDoc = await createDraftDoc(subFolderId, `held-${fx.run}.pdf`, eng);
+    const { rows: heldRows } = await pool.query<{ id: string }>(
+      `INSERT INTO revisions (workspace_id, document_id, number, state, byte_size, sha256, media_type, author_id, hold_reason)
+       VALUES ($1, $2, NULL, 'held', 128, $3, 'application/pdf', $4, 'malware_detected') RETURNING id`,
+      [ws.id, heldDoc.docId, createHash("sha256").update(`held-${fx.run}`).digest("hex"), eng],
+    );
+    const heldSubmit = await app.inject({
+      method: "POST",
+      url: `/v1/files/${heldDoc.docId}/versions/${heldRows[0]!.id}:submit-review`,
+      headers: fx.as(eng),
+    });
+    assert.equal(heldSubmit.statusCode, 404);
+
+    // Start active review under v1
+    const sub1 = await app.inject({
+      method: "POST",
+      url: `/v1/files/${heldDoc.docId}/versions/${heldDoc.revId}:submit-review`,
+      headers: fx.as(eng),
+    });
+    assert.equal(sub1.statusCode, 201);
+    const rev1Review = sub1.json();
+
+    // F12-A09/A12: publish v2 (1-step: Admin only) and reassign subfolder while rev1Review is in flight
+    const v2 = await app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${ws.id}/approval-templates/${templateId}/versions`,
+      headers: fx.as(admin),
+      payload: { steps: [{ name: "Fast-Track", approvers: [admin] }] },
+    });
+    assert.equal(v2.statusCode, 201);
+    assert.equal(v2.json().version, 2);
+    const a2 = await app.inject({
+      method: "PUT",
+      url: `/v1/workspaces/${ws.id}/approval-template-assignments/folder/${subFolderId}`,
+      headers: fx.as(admin),
+      payload: { templateVersionId: v2.json().versionId, expectedRevision: 1 },
+    });
+    assert.equal(a2.statusCode, 200);
+
+    // F12-A05: duplicate idempotent decision returns 200 with same state; stale version conflicts 409
+    const decKey = `dec-${randomUUID()}`;
+    const d1 = await app.inject({
+      method: "POST",
+      url: `/v1/files/${heldDoc.docId}/reviews/${rev1Review.id}/steps/1:decide`,
+      headers: { ...fx.as(admin), "idempotency-key": decKey },
+      payload: { decision: "approve", note: "Step 1 ok", expectedReviewVersion: rev1Review.recordVersion },
+    });
+    assert.equal(d1.statusCode, 200);
+    assert.equal(d1.json().currentStep, 2); // still 2-step v1 snapshot!
+    assert.equal(d1.json().totalSteps, 2);
+
+    const d1Dup = await app.inject({
+      method: "POST",
+      url: `/v1/files/${heldDoc.docId}/reviews/${rev1Review.id}/steps/1:decide`,
+      headers: { ...fx.as(admin), "idempotency-key": decKey },
+      payload: { decision: "approve", note: "Step 1 ok", expectedReviewVersion: rev1Review.recordVersion },
+    });
+    assert.equal(d1Dup.statusCode, 200);
+    assert.equal(d1Dup.json().recordVersion, d1.json().recordVersion);
+
+    const d1Stale = await app.inject({
+      method: "POST",
+      url: `/v1/files/${heldDoc.docId}/reviews/${rev1Review.id}/steps/2:decide`,
+      headers: fx.as(maint),
+      payload: { decision: "approve", expectedReviewVersion: rev1Review.recordVersion }, // stale version!
+    });
+    assert.equal(d1Stale.statusCode, 409);
+    assert.equal(d1Stale.json().code, "stale_review");
+
+    // F08-A06 / F08-A08 / F12-A09 / F12-A11: revoke maint's folder access -> queue drops item, review shows blocked, decision denied
+    const pol = await app.inject({
+      method: "GET",
+      url: `/v1/workspaces/${ws.id}/folders/${subFolderId}/permissions`,
+      headers: fx.as(admin),
+    });
+    const restrict = await app.inject({
+      method: "PUT",
+      url: `/v1/workspaces/${ws.id}/folders/${subFolderId}/permissions`,
+      headers: fx.as(admin),
+      payload: {
+        policyRevision: pol.json().policyRevision,
+        restricted: true,
+        grants: [
+          { principalId: admin, role: "contributor" },
+          { principalId: eng, role: "contributor" },
+        ],
+        reason: "Revoke maint during active review",
+      },
+    });
+    assert.equal(restrict.statusCode, 200);
+
+    // Queue for maint no longer contains rev1Review
+    const maintQAfterRevoke = await app.inject({
+      method: "GET",
+      url: `/v1/workspaces/${ws.id}/review-queue`,
+      headers: fx.as(maint),
+    });
+    assert.ok(!maintQAfterRevoke.json().items.some((i: { reviewId: string }) => i.reviewId === rev1Review.id));
+
+    // Admin sees blocked: true on the active review
+    const reviewsAfterRevoke = await app.inject({
+      method: "GET",
+      url: `/v1/files/${heldDoc.docId}/reviews`,
+      headers: fx.as(admin),
+    });
+    const activeAfterRevoke = reviewsAfterRevoke.json().items.find((r: { id: string }) => r.id === rev1Review.id);
+    assert.equal(activeAfterRevoke.blocked, true);
+
+    // Maint attempting to decide after revocation is denied (concealed 404)
+    const deniedDecision = await app.inject({
+      method: "POST",
+      url: `/v1/files/${heldDoc.docId}/reviews/${rev1Review.id}/steps/2:decide`,
+      headers: fx.as(maint),
+      payload: { decision: "approve", expectedReviewVersion: d1.json().recordVersion },
+    });
+    assert.equal(deniedDecision.statusCode, 404);
+
+    // F12-A06 (trash leg): trashing document cancels active review and blocks late decisions
+    const trashed = await app.inject({
+      method: "POST",
+      url: `/v1/files/${heldDoc.docId}:trash`,
+      headers: fx.as(admin),
+    });
+    assert.equal(trashed.statusCode, 200);
+    const lateAfterTrash = await app.inject({
+      method: "POST",
+      url: `/v1/files/${heldDoc.docId}/reviews/${rev1Review.id}/steps/2:decide`,
+      headers: fx.as(admin),
+      payload: { decision: "approve", expectedReviewVersion: d1.json().recordVersion },
+    });
+    assert.equal(lateAfterTrash.statusCode, 409);
+
+    // New document in subFolder picks up template v2 (1-step Fast-Track) + F11-A02 remark stays attached after approval & restore
+    const v2Doc = await createDraftDoc(subFolderId, `v2-route-${fx.run}.pdf`, eng);
+    const rev1Remark = await app.inject({
+      method: "POST",
+      url: `/v1/files/${v2Doc.docId}/remarks`,
+      headers: fx.as(eng),
+      payload: { text: "Initial draft calibration note", scope: "revision", revisionId: v2Doc.revId },
+    });
+    assert.equal(rev1Remark.statusCode, 201);
+
+    const v2Sub = await app.inject({
+      method: "POST",
+      url: `/v1/files/${v2Doc.docId}/versions/${v2Doc.revId}:submit-review`,
+      headers: fx.as(eng),
+    });
+    assert.equal(v2Sub.statusCode, 201);
+    assert.equal(v2Sub.json().template.version, 2);
+    assert.equal(v2Sub.json().totalSteps, 1);
+
+    const v2Approve = await app.inject({
+      method: "POST",
+      url: `/v1/files/${v2Doc.docId}/reviews/${v2Sub.json().id}/steps/1:decide`,
+      headers: fx.as(admin),
+      payload: { decision: "approve", expectedReviewVersion: v2Sub.json().recordVersion },
+    });
+    assert.equal(v2Approve.statusCode, 200);
+    assert.equal(v2Approve.json().state, "approved");
+
+    // F11-A02: remark stays attached to revision 1 even after approval and a newer draft
+    await addDraft(v2Doc.docId, 2, eng, "rev2-after-approval");
+    const remarksAfter = await app.inject({
+      method: "GET",
+      url: `/v1/files/${v2Doc.docId}/remarks?revisionId=${v2Doc.revId}`,
+      headers: fx.as(eng),
+    });
+    assert.equal(remarksAfter.statusCode, 200);
+    assert.equal(remarksAfter.json().items.length, 1);
+    assert.equal(remarksAfter.json().items[0].revision.id, v2Doc.revId);
+  });
 });
