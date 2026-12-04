@@ -8,7 +8,8 @@
 | 2 Library and permissions | F02 folders/browse/search, F08 folder permissions, member admin | Done |
 | 3a Upload pipeline | F03 resumable upload (Library reservations + Transfer + browser uploader) on Cloudflare R2 | Done except R2-only legs |
 | 3b Scan, revisions, download | F04 scan worker with ClamAV, F05 history/restore/trash/purge, F06 download | Done except R2-only legs |
-| 4–6 | F11/F12 review, F07/F09 sharing and audit, F10 site operations | Not started |
+| 4 Remarks and approvals | F11 append-only document/revision remarks, F12 multi-step approval templates, routing, review queue and release | Done |
+| 5–6 | F07/F09 sharing and audit, F10 site operations | Not started |
 
 ## Case status
 
@@ -28,7 +29,9 @@
 | F08-A08 | Signing and download legs passed. Guest stream and review legs wait for F07/F12 | `uploads.test.ts`, `scan-versions-download.test.ts` |
 | F08-A06 | Waits for F12 step decisions | — |
 | F10-A01 | Passed (migrator and services refuse a mismatched environment marker; CI checks it) | `library-access.test.ts`, `pr-verify` |
-| F07, F09–F12 (rest) | Not started | — |
+| F11-A01–A06 | Passed (document/revision scope, reader concealment, linked corrections, idempotency, remarks never approve) | `tests/remarks-approvals.test.ts` |
+| F12-A01–A12 | Passed (multi-step templates, routing precedence, review queue, self-approval block, return with reason, cancel, atomic release) | `tests/remarks-approvals.test.ts` |
+| F07, F09, F10 (rest) | Not started | — |
 
 ## Enabling the R2 cases
 

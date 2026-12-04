@@ -13,12 +13,12 @@ import { emit } from "./store.ts";
 type Actor = Employee | { type: "service"; id: string; requestId?: string };
 
 /** Revisions with verified clean bytes that someone may download, by content role. */
-const CLEAN_FOR_VIEWERS = ["effective", "superseded"];
-const CLEAN_FOR_CONTRIBUTORS = ["effective", "superseded", "draft", "in_review", "returned"];
+export const CLEAN_FOR_VIEWERS = ["effective", "superseded"];
+export const CLEAN_FOR_CONTRIBUTORS = ["effective", "superseded", "draft", "in_review", "returned"];
 /** States that exist only as processing evidence (no clean bytes). */
 const PROCESSING = ["reserved", "pending_registration", "held"];
 
-type Doc = {
+export type Doc = {
   id: string;
   workspace_id: string;
   parent_id: string;
@@ -30,7 +30,7 @@ type Doc = {
   trashed_at: Date | null;
 };
 
-async function docFor(db: pg.Pool | Tx, fileId: string, lock = ""): Promise<Doc | undefined> {
+export async function docFor(db: pg.Pool | Tx, fileId: string, lock = ""): Promise<Doc | undefined> {
   const { rows } = await db.query<Doc>(
     `SELECT id, workspace_id, parent_id, name, state, effective_revision_id, record_version, share_generation, trashed_at
        FROM nodes WHERE id = $1 AND kind = 'document' ${lock}`,
@@ -39,15 +39,38 @@ async function docFor(db: pg.Pool | Tx, fileId: string, lock = ""): Promise<Doc 
   return rows[0];
 }
 
+export type Visible = { doc: Doc; access: Access; contributor: boolean; reviewing: string | null };
+
+/**
+ * The revision the caller is an eligible approver for on the active review step (F12),
+ * which they may inspect even with read-only folder access. Never the submitter's own.
+ */
+async function reviewingRevision(db: pg.Pool | Tx, documentId: string, principalId: string): Promise<string | null> {
+  const { rows } = await db.query<{ revision_id: string }>(
+    `SELECT revision_id FROM reviews
+      WHERE document_id = $1 AND state = 'active' AND submitter_id <> $2
+        AND steps -> (current_step - 1) -> 'approvers' ? $2::text`,
+    [documentId, principalId],
+  );
+  return rows[0]?.revision_id ?? null;
+}
+
 /** Resolve a live document the caller can see. Trashed, purged or invisible documents are concealed. */
-async function visibleDoc(db: pg.Pool | Tx, fileId: string, caller: Employee, lock = ""): Promise<{ doc: Doc; access: Access }> {
+export async function visibleDoc(db: pg.Pool | Tx, fileId: string, caller: Employee, lock = ""): Promise<Visible> {
   const doc = await docFor(db, fileId, lock);
   if (!doc || (doc.state !== "active" && doc.state !== "pending")) throw notFound();
   const access = await loadAccess(db, doc.workspace_id, caller.id);
   const role = roleIn(access, doc.parent_id);
-  // Viewers only know documents that have an effective approved revision (F02 FR3).
-  if (role === "none" || (role === "viewer" && !doc.effective_revision_id)) throw notFound();
-  return { doc, access };
+  if (role === "none") throw notFound();
+  const reviewing = await reviewingRevision(db, doc.id, caller.id);
+  // Viewers only know documents with an effective revision, unless they review its active step (F02 FR3, F12).
+  if (role === "viewer" && !doc.effective_revision_id && !reviewing) throw notFound();
+  return { doc, access, contributor: role === "contributor", reviewing };
+}
+
+/** May the caller see this clean revision's bytes, remarks and history entry? */
+export function canReadRevision(v: Visible, revision: { id: string; state: string }): boolean {
+  return (v.contributor ? CLEAN_FOR_CONTRIBUTORS : CLEAN_FOR_VIEWERS).includes(revision.state) || revision.id === v.reviewing;
 }
 
 // ---------- F04: draft registration and holds (Transfer only) ----------
@@ -158,7 +181,7 @@ function abilities(access: Access, doc: Doc) {
 }
 
 export async function getDocument(pool: pg.Pool, fileId: string, caller: Employee) {
-  const { doc, access } = await visibleDoc(pool, fileId, caller);
+  const { doc, access, reviewing } = await visibleDoc(pool, fileId, caller);
   const { rows } = await pool.query<{ number: number; byte_size: string; media_type: string | null; approved_at: Date | null; sha256: string }>(
     "SELECT number, byte_size, media_type, approved_at, sha256 FROM revisions WHERE id = $1",
     [doc.effective_revision_id],
@@ -174,7 +197,7 @@ export async function getDocument(pool: pg.Pool, fileId: string, caller: Employe
       ? { id: doc.effective_revision_id!, number: eff.number, byteSize: Number(eff.byte_size), mediaType: eff.media_type, sha256: eff.sha256, approvedAt: eff.approved_at?.toISOString() ?? null }
       : null,
     breadcrumbs: visibleTrail(access, doc.parent_id),
-    access: abilities(access, doc),
+    access: { ...abilities(access, doc), reviewingRevisionId: reviewing },
   };
 }
 
@@ -196,9 +219,9 @@ type VersionRow = {
 };
 
 export async function listVersions(pool: pg.Pool, fileId: string, caller: Employee) {
-  const { doc, access } = await visibleDoc(pool, fileId, caller);
-  const contributor = roleIn(access, doc.parent_id) === "contributor";
-  const states = contributor ? [...CLEAN_FOR_CONTRIBUTORS, ...PROCESSING] : CLEAN_FOR_VIEWERS;
+  const v = await visibleDoc(pool, fileId, caller);
+  const { doc, contributor } = v;
+  const states = contributor ? [...CLEAN_FOR_CONTRIBUTORS, ...PROCESSING] : [...CLEAN_FOR_VIEWERS, "in_review"];
   const { rows } = await pool.query<VersionRow>(
     `SELECT r.id, r.number, r.state, r.byte_size, r.sha256, r.media_type, r.author_id, p.display_name AS author_name,
             r.created_at, r.registered_at, r.approved_at, r.restored_from_revision_id, src.number AS restored_from_number, r.hold_reason
@@ -209,11 +232,10 @@ export async function listVersions(pool: pg.Pool, fileId: string, caller: Employ
       ORDER BY r.number DESC NULLS FIRST, r.created_at DESC`,
     [doc.id, states],
   );
-  const downloadable = contributor ? CLEAN_FOR_CONTRIBUTORS : CLEAN_FOR_VIEWERS;
   return {
     documentId: doc.id,
     effectiveRevisionId: doc.effective_revision_id,
-    items: rows.map((r) => ({
+    items: rows.filter((r) => contributor || canReadRevision(v, r)).map((r) => ({
       id: r.id,
       number: r.number,
       state: r.state,
@@ -227,7 +249,7 @@ export async function listVersions(pool: pg.Pool, fileId: string, caller: Employ
       approvedAt: r.approved_at?.toISOString() ?? null,
       restoredFrom: r.restored_from_revision_id ? { id: r.restored_from_revision_id, number: r.restored_from_number } : null,
       holdReason: r.hold_reason,
-      downloadable: downloadable.includes(r.state),
+      downloadable: canReadRevision(v, r),
     })),
   };
 }
@@ -285,7 +307,13 @@ export async function trashDocument(pool: pg.Pool, fileId: string, caller: Emplo
     requireRole(access, doc.parent_id, "contributor");
     if (doc.state === "trashed") return { id: doc.id, state: "trashed" };
     if (doc.state !== "active") throw conflict("not_trashable", "This document is still being uploaded.");
-    // ponytail: no active reviews exist before F12; close them here when submissions land.
+    // Trash ends any active review; a late decision can never revive it (F05 FR3, F12-A06).
+    const { rows: closed } = await tx.query<{ revision_id: string }>(
+      `UPDATE reviews SET state = 'canceled', cancel_reason = 'document_trashed', closed_at = now(), record_version = record_version + 1
+        WHERE document_id = $1 AND state = 'active' RETURNING revision_id`,
+      [doc.id],
+    );
+    for (const c of closed) await tx.query("UPDATE revisions SET state = 'draft' WHERE id = $1 AND state = 'in_review'", [c.revision_id]);
     await tx.query(
       `UPDATE nodes SET state = 'trashed', trashed_at = now(), trashed_by = $2, share_generation = share_generation + 1,
               record_version = record_version + 1, updated_at = now() WHERE id = $1`,
@@ -422,8 +450,8 @@ export async function completePurge(pool: pg.Pool, id: string, actor: Actor) {
  * to the effective revision once; the caller pins that ID for retries (F06-A02).
  */
 export async function authorizeDownload(pool: pg.Pool, input: { fileId: string; versionId?: string }, caller: Employee) {
-  const { doc, access } = await visibleDoc(pool, input.fileId, caller);
-  const allowed = roleIn(access, doc.parent_id) === "contributor" ? CLEAN_FOR_CONTRIBUTORS : CLEAN_FOR_VIEWERS;
+  const v = await visibleDoc(pool, input.fileId, caller);
+  const { doc } = v;
   const versionId = input.versionId ?? doc.effective_revision_id;
   if (!versionId) throw notFound();
   const { rows } = await pool.query<{ id: string; number: number; state: string; object_key: string | null; byte_size: string; sha256: string; media_type: string | null }>(
@@ -431,7 +459,7 @@ export async function authorizeDownload(pool: pg.Pool, input: { fileId: string; 
     [versionId, doc.id],
   );
   const r = rows[0];
-  if (!r || !allowed.includes(r.state) || !r.object_key) throw notFound();
+  if (!r || !canReadRevision(v, r) || !r.object_key) throw notFound();
   return {
     workspaceId: doc.workspace_id,
     fileId: doc.id,

@@ -5,6 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import { assertEnvironment, createPool, env } from "../internal/platform/db.ts";
+import * as approvals from "../services/library/src/approvals.ts";
 import * as catalog from "../services/library/src/catalog.ts";
 import * as store from "../services/library/src/store.ts";
 
@@ -85,6 +86,29 @@ async function seedCatalog() {
   console.log("catalog: Plant North has Panel Drawings, Floor Plans, HR Policies (restricted) and Archive 2025 (60 documents)");
 }
 
+async function seedApprovals() {
+  const { rows: w } = await pool.query<{ id: string; root_folder_id: string }>("SELECT id, root_folder_id FROM workspaces WHERE name = 'Plant North'");
+  if (!w[0]) return;
+  const { rows: p } = await pool.query<{ id: string; email: string }>("SELECT id, email FROM principals");
+  const who = Object.fromEntries(p.map((x) => [x.email.split("@")[0], x.id]));
+  const north = w[0];
+  const admin: catalog.Employee = { type: "employee", id: who.admin! };
+  const tpl = await approvals.createTemplate(
+    pool,
+    north.id,
+    {
+      name: "Standard two-step",
+      steps: [
+        { name: "Engineering", approvers: [who.engineer!, who.admin!] },
+        { name: "Maintenance", approvers: [who.maintenance!, who.admin!] },
+      ],
+    },
+    admin,
+  );
+  await approvals.setAssignment(pool, north.id, "folder", north.root_folder_id, { templateVersionId: tpl.versionId, expectedRevision: 0 }, admin);
+  console.log("approvals: Plant North root uses Standard two-step (Engineering -> Maintenance)");
+}
+
 const { rows: principals } = await pool.query("SELECT 1 FROM principals LIMIT 1");
 if (!principals[0]) await seedAccounts();
 const { rows: seeded } = await pool.query(
@@ -92,5 +116,7 @@ const { rows: seeded } = await pool.query(
 );
 if (!seeded[0]) await seedCatalog();
 else console.log("catalog already seeded; run `make dev-reset` for a clean state");
+const { rows: hasTemplates } = await pool.query("SELECT 1 FROM approval_templates LIMIT 1");
+if (!hasTemplates[0]) await seedApprovals();
 console.log("accounts: <name>@plantdocket.test, password in scripts/seed-dev.ts");
 await pool.end();

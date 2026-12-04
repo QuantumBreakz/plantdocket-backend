@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PlantDocket public API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     Business API consumed by the employee web server (and later the mobile client).
     The browser never calls it directly: the web server forwards allowed same-origin
@@ -614,6 +614,281 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/files/{fileId}/remarks:
+    parameters:
+      - { $ref: "#/components/parameters/FileId" }
+    get:
+      operationId: listRemarks
+      summary: Append-only remarks on a document, oldest first (F11). Optionally filter to one revision.
+      tags: [remarks]
+      parameters:
+        - name: revisionId
+          in: query
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/Cursor" }
+      responses:
+        "200":
+          description: Remark page
+          content: { application/json: { schema: { $ref: "#/components/schemas/RemarkPage" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      operationId: addRemark
+      summary: Append a document-wide or revision-bound remark (F11). Optional Idempotency-Key.
+      tags: [remarks]
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text, scope]
+              properties:
+                text: { type: string, maxLength: 4000 }
+                scope: { type: string, enum: [document, revision] }
+                revisionId: { type: string, format: uuid }
+                correctsRemarkId: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Remark created
+          content: { application/json: { schema: { $ref: "#/components/schemas/Remark" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/approval-templates:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+    get:
+      operationId: listApprovalTemplates
+      summary: Approval templates, immutable versions and folder/category assignments (admin only, F12)
+      tags: [approvals]
+      responses:
+        "200":
+          description: Templates and assignments
+          content: { application/json: { schema: { $ref: "#/components/schemas/ApprovalTemplateCatalog" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      operationId: createApprovalTemplate
+      summary: Create an ordered multi-step approval template with version 1 (admin only, F12). Optional Idempotency-Key.
+      tags: [approvals]
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, steps]
+              properties:
+                name: { type: string, maxLength: 200 }
+                steps: { $ref: "#/components/schemas/ApprovalStepsInput" }
+      responses:
+        "201":
+          description: Template created
+          content: { application/json: { schema: { $ref: "#/components/schemas/ApprovalTemplateCreated" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/approval-templates/{templateId}/versions:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+      - { $ref: "#/components/parameters/TemplateId" }
+    post:
+      operationId: addApprovalTemplateVersion
+      summary: Publish a new immutable version of an approval template for future submissions (admin only, F12)
+      tags: [approvals]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [steps]
+              properties:
+                steps: { $ref: "#/components/schemas/ApprovalStepsInput" }
+      responses:
+        "201":
+          description: Template version created
+          content: { application/json: { schema: { $ref: "#/components/schemas/ApprovalTemplateCreated" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/approval-template-assignments/{scopeType}/{scopeId}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+      - name: scopeType
+        in: path
+        required: true
+        schema: { type: string, enum: [folder, category] }
+      - name: scopeId
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      operationId: setApprovalAssignment
+      summary: Assign an approval template version to a folder or category (admin only, F12). Conditional on expectedRevision.
+      tags: [approvals]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [templateVersionId, expectedRevision]
+              properties:
+                templateVersionId: { type: string, format: uuid }
+                expectedRevision: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Assignment saved
+          content: { application/json: { schema: { $ref: "#/components/schemas/ApprovalAssignment" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/workspaces/{workspaceId}/review-queue:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+    get:
+      operationId: listReviewQueue
+      summary: Active review steps the caller can decide now, oldest activation first (F12)
+      tags: [approvals]
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+      responses:
+        "200":
+          description: Review queue page
+          content: { application/json: { schema: { $ref: "#/components/schemas/ReviewQueuePage" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/files/{fileId}/reviews:
+    parameters:
+      - { $ref: "#/components/parameters/FileId" }
+    get:
+      operationId: listReviews
+      summary: Reviews and step decisions on a document, newest first (F12)
+      tags: [approvals]
+      responses:
+        "200":
+          description: Reviews
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Review" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/files/{fileId}/versions/{versionId}:submit-review:
+    parameters:
+      - { $ref: "#/components/parameters/FileId" }
+      - { $ref: "#/components/parameters/VersionId" }
+    post:
+      operationId: submitReview
+      summary: Submit one clean draft revision for multi-step approval (F12). Optional Idempotency-Key.
+      tags: [approvals]
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "201":
+          description: Review started
+          content: { application/json: { schema: { $ref: "#/components/schemas/Review" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/files/{fileId}/reviews/{reviewId}/steps/{step}:decide:
+    parameters:
+      - { $ref: "#/components/parameters/FileId" }
+      - { $ref: "#/components/parameters/ReviewId" }
+      - name: step
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    post:
+      operationId: decideReviewStep
+      summary: Approve or return the active review step (F12). Only final approval updates the effective revision.
+      tags: [approvals]
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, expectedReviewVersion]
+              properties:
+                decision: { type: string, enum: [approve, return] }
+                note: { type: string, maxLength: 4000 }
+                expectedReviewVersion: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Updated review
+          content: { application/json: { schema: { $ref: "#/components/schemas/Review" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/files/{fileId}/reviews/{reviewId}:cancel:
+    parameters:
+      - { $ref: "#/components/parameters/FileId" }
+      - { $ref: "#/components/parameters/ReviewId" }
+    post:
+      operationId: cancelReview
+      summary: Cancel an active review (submitter or workspace admin, F12). Returns the revision to draft state.
+      tags: [approvals]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 4000 }
+      responses:
+        "200":
+          description: Canceled review
+          content: { application/json: { schema: { $ref: "#/components/schemas/Review" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 components:
   securitySchemes:
     employeeContext:
@@ -658,6 +933,16 @@ components:
       schema: { type: string, format: uuid }
     UploadId:
       name: uploadId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TemplateId:
+      name: templateId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ReviewId:
+      name: reviewId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -851,11 +1136,12 @@ components:
               name: { type: string }
         access:
           type: object
-          required: [role, canWrite, canAdmin]
+          required: [role, canWrite, canAdmin, reviewingRevisionId]
           properties:
             role: { $ref: "#/components/schemas/ContentRole" }
             canWrite: { type: boolean }
             canAdmin: { type: boolean }
+            reviewingRevisionId: { type: [string, "null"], format: uuid }
     VersionList:
       type: object
       required: [documentId, effectiveRevisionId, items]
@@ -930,6 +1216,214 @@ components:
         candidateId: { type: [string, "null"], format: uuid }
         documentId: { type: [string, "null"], format: uuid }
         expiresAt: { type: string, format: date-time }
+    Remark:
+      type: object
+      required: [id, scope, revision, author, text, correctsRemarkId, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        scope: { type: string, enum: [document, revision] }
+        revision:
+          oneOf:
+            - type: object
+              required: [id, number]
+              properties:
+                id: { type: string, format: uuid }
+                number: { type: [integer, "null"] }
+            - { type: "null" }
+        author:
+          type: object
+          required: [id, displayName]
+          properties:
+            id: { type: string, format: uuid }
+            displayName: { type: string }
+        text: { type: string }
+        correctsRemarkId: { type: [string, "null"], format: uuid }
+        createdAt: { type: string, format: date-time }
+    RemarkPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Remark" }
+        nextCursor: { type: [string, "null"] }
+    ApprovalStepsInput:
+      type: array
+      minItems: 1
+      maxItems: 10
+      items:
+        type: object
+        additionalProperties: false
+        required: [name, approvers]
+        properties:
+          name: { type: string, minLength: 1, maxLength: 60 }
+          approvers:
+            type: array
+            minItems: 1
+            maxItems: 50
+            items: { type: string, format: uuid }
+    ApprovalTemplateCreated:
+      type: object
+      required: [id, name, versionId, version]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        versionId: { type: string, format: uuid }
+        version: { type: integer }
+    ApprovalStepView:
+      type: object
+      required: [number, name, approvers]
+      properties:
+        number: { type: integer }
+        name: { type: string }
+        approvers:
+          type: array
+          items:
+            type: object
+            required: [id, displayName]
+            properties:
+              id: { type: string, format: uuid }
+              displayName: { type: string }
+    ApprovalAssignment:
+      type: object
+      required: [scopeType, scopeId, templateVersionId, revision]
+      properties:
+        scopeType: { type: string, enum: [folder, category] }
+        scopeId: { type: string }
+        label: { type: string }
+        templateVersionId: { type: string, format: uuid }
+        revision: { type: integer }
+    ApprovalTemplateCatalog:
+      type: object
+      required: [templates, assignments]
+      properties:
+        templates:
+          type: array
+          items:
+            type: object
+            required: [id, name, versions]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              versions:
+                type: array
+                items:
+                  type: object
+                  required: [id, version, createdAt, steps]
+                  properties:
+                    id: { type: string, format: uuid }
+                    version: { type: integer }
+                    createdAt: { type: string, format: date-time }
+                    steps:
+                      type: array
+                      items: { $ref: "#/components/schemas/ApprovalStepView" }
+        assignments:
+          type: array
+          items: { $ref: "#/components/schemas/ApprovalAssignment" }
+    Review:
+      type: object
+      required: [id, state, revision, submitter, template, currentStep, totalSteps, recordVersion, startingEffectiveRevisionId, createdAt, closedAt, cancelReason, blocked, canDecide, canCancel, steps]
+      properties:
+        id: { type: string, format: uuid }
+        state: { type: string, enum: [active, approved, returned, canceled] }
+        revision:
+          type: object
+          required: [id, number]
+          properties:
+            id: { type: string, format: uuid }
+            number: { type: integer }
+        submitter:
+          type: object
+          required: [id, displayName]
+          properties:
+            id: { type: string, format: uuid }
+            displayName: { type: string }
+        template:
+          type: object
+          required: [versionId, name, version]
+          properties:
+            versionId: { type: string, format: uuid }
+            name: { type: string }
+            version: { type: integer }
+        currentStep: { type: [integer, "null"] }
+        totalSteps: { type: integer }
+        recordVersion: { type: integer }
+        startingEffectiveRevisionId: { type: [string, "null"], format: uuid }
+        createdAt: { type: string, format: date-time }
+        closedAt: { type: [string, "null"], format: date-time }
+        cancelReason: { type: [string, "null"] }
+        blocked: { type: boolean }
+        canDecide: { type: boolean }
+        canCancel: { type: boolean }
+        steps:
+          type: array
+          items:
+            type: object
+            required: [number, name, approvers, status, decision]
+            properties:
+              number: { type: integer }
+              name: { type: string }
+              approvers:
+                type: array
+                items:
+                  type: object
+                  required: [id, displayName]
+                  properties:
+                    id: { type: string, format: uuid }
+                    displayName: { type: string }
+              status: { type: string, enum: [pending, active, approved, returned] }
+              decision:
+                oneOf:
+                  - type: object
+                    required: [decision, note, actor, createdAt]
+                    properties:
+                      decision: { type: string, enum: [approve, return] }
+                      note: { type: [string, "null"] }
+                      actor:
+                        type: object
+                        required: [id, displayName]
+                        properties:
+                          id: { type: string, format: uuid }
+                          displayName: { type: string }
+                      createdAt: { type: string, format: date-time }
+                  - { type: "null" }
+    ReviewQueueItem:
+      type: object
+      required: [reviewId, document, revision, step, totalSteps, submitter, submittedAt, stepActiveSince]
+      properties:
+        reviewId: { type: string, format: uuid }
+        document:
+          type: object
+          required: [id, name, folderId, siteReference]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            folderId: { type: string, format: uuid }
+            siteReference: { type: [string, "null"] }
+        revision:
+          type: object
+          required: [id, number]
+          properties:
+            id: { type: string, format: uuid }
+            number: { type: integer }
+        step:
+          type: object
+          required: [number, name]
+          properties:
+            number: { type: integer }
+            name: { type: string }
+        totalSteps: { type: integer }
+        submitter: { type: string }
+        submittedAt: { type: string, format: date-time }
+        stepActiveSince: { type: string, format: date-time }
+    ReviewQueuePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ReviewQueueItem" }
+        nextCursor: { type: [string, "null"] }
     Error:
       type: object
       required: [code, requestId]

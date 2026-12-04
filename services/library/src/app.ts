@@ -2,7 +2,9 @@ import type { FastifyRequest } from "fastify";
 import type pg from "pg";
 import { AUTH_HEADER, verifyCaller } from "../../../internal/platform/identity.ts";
 import { buildServer, unauthenticated } from "../../../internal/platform/http.ts";
+import * as approvals from "./approvals.ts";
 import * as catalog from "./catalog.ts";
+import * as remarks from "./remarks.ts";
 import * as store from "./store.ts";
 import * as revisions from "./revisions.ts";
 import * as uploads from "./uploads.ts";
@@ -287,6 +289,223 @@ export function buildLibrary(pool: pg.Pool, keys: LibraryKeys, opts: { logger?: 
     const { actor } = await employee(req);
     return revisions.listTrash(pool, req.params.workspaceId, actor);
   });
+
+  // ---------- F11 document remarks ----------
+
+  app.get<{ Params: FileParams; Querystring: { revisionId?: string; cursor?: string } }>(
+    "/v1/files/:fileId/remarks",
+    {
+      schema: {
+        params: fileParams,
+        querystring: {
+          type: "object",
+          properties: { revisionId: uuid, cursor: { type: "string", maxLength: 2048 } },
+        },
+      },
+    },
+    async (req) => {
+      const { actor } = await employee(req);
+      return remarks.listRemarks(pool, cursorKey, req.params.fileId, req.query, actor);
+    },
+  );
+
+  app.post<{ Params: FileParams; Body: remarks.RemarkInput }>(
+    "/v1/files/:fileId/remarks",
+    {
+      schema: {
+        params: fileParams,
+        body: {
+          type: "object",
+          required: ["text", "scope"],
+          additionalProperties: false,
+          properties: {
+            text: { type: "string", maxLength: 4500 },
+            scope: { enum: ["document", "revision"] },
+            revisionId: uuid,
+            correctsRemarkId: uuid,
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { actor } = await employee(req);
+      return reply.status(201).send(await remarks.addRemark(pool, req.params.fileId, req.body, actor, idemKey(req)));
+    },
+  );
+
+  // ---------- F12 approval templates, routing, reviews and reviewer queue ----------
+
+  const stepsSchema = {
+    type: "array",
+    minItems: 1,
+    maxItems: 10,
+    items: {
+      type: "object",
+      required: ["name", "approvers"],
+      additionalProperties: false,
+      properties: {
+        name: { type: "string", maxLength: 120 },
+        approvers: { type: "array", minItems: 1, maxItems: 50, items: uuid },
+      },
+    },
+  } as const;
+
+  app.get<{ Params: WsParams }>(
+    "/v1/workspaces/:workspaceId/approval-templates",
+    { schema: { params: params("workspaceId") } },
+    async (req) => {
+      const { actor } = await employee(req);
+      return approvals.listTemplates(pool, req.params.workspaceId, actor);
+    },
+  );
+
+  app.post<{ Params: WsParams; Body: { name: string; steps: approvals.Step[] } }>(
+    "/v1/workspaces/:workspaceId/approval-templates",
+    {
+      schema: {
+        params: params("workspaceId"),
+        body: {
+          type: "object",
+          required: ["name", "steps"],
+          additionalProperties: false,
+          properties: { name: { type: "string", maxLength: 200 }, steps: stepsSchema },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { actor } = await employee(req);
+      return reply.status(201).send(await approvals.createTemplate(pool, req.params.workspaceId, req.body, actor, idemKey(req)));
+    },
+  );
+
+  app.post<{ Params: WsParams & { templateId: string }; Body: { steps: approvals.Step[] } }>(
+    "/v1/workspaces/:workspaceId/approval-templates/:templateId/versions",
+    {
+      schema: {
+        params: params("workspaceId", "templateId"),
+        body: {
+          type: "object",
+          required: ["steps"],
+          additionalProperties: false,
+          properties: { steps: stepsSchema },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { actor } = await employee(req);
+      return reply.status(201).send(await approvals.addTemplateVersion(pool, req.params.workspaceId, req.params.templateId, req.body, actor));
+    },
+  );
+
+  app.put<{
+    Params: WsParams & { scopeType: "folder" | "category"; scopeId: string };
+    Body: { templateVersionId: string; expectedRevision: number };
+  }>(
+    "/v1/workspaces/:workspaceId/approval-template-assignments/:scopeType/:scopeId",
+    {
+      schema: {
+        params: {
+          type: "object",
+          required: ["workspaceId", "scopeType", "scopeId"],
+          properties: {
+            workspaceId: uuid,
+            scopeType: { enum: ["folder", "category"] },
+            scopeId: { type: "string", minLength: 1, maxLength: 80 },
+          },
+        },
+        body: {
+          type: "object",
+          required: ["templateVersionId", "expectedRevision"],
+          additionalProperties: false,
+          properties: {
+            templateVersionId: uuid,
+            expectedRevision: { type: "integer", minimum: 0 },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const { actor } = await employee(req);
+      return approvals.setAssignment(pool, req.params.workspaceId, req.params.scopeType, req.params.scopeId, req.body, actor);
+    },
+  );
+
+  app.get<{ Params: WsParams; Querystring: { cursor?: string } }>(
+    "/v1/workspaces/:workspaceId/review-queue",
+    {
+      schema: {
+        params: params("workspaceId"),
+        querystring: { type: "object", properties: { cursor: { type: "string", maxLength: 2048 } } },
+      },
+    },
+    async (req) => {
+      const { actor } = await employee(req);
+      return approvals.reviewQueue(pool, cursorKey, req.params.workspaceId, req.query.cursor, actor);
+    },
+  );
+
+  app.get<{ Params: FileParams }>("/v1/files/:fileId/reviews", { schema: { params: fileParams } }, async (req) => {
+    const { actor } = await employee(req);
+    return approvals.listReviews(pool, req.params.fileId, actor);
+  });
+
+  app.post<{ Params: FileParams & { versionId: string } }>(
+    "/v1/files/:fileId/versions/:versionId([0-9a-f-]{36})::submit-review",
+    { schema: { params: params("fileId", "versionId") } },
+    async (req, reply) => {
+      const { actor } = await employee(req);
+      return reply.status(201).send(await approvals.submitReview(pool, req.params.fileId, req.params.versionId, actor, idemKey(req)));
+    },
+  );
+
+  app.post<{
+    Params: FileParams & { reviewId: string; step: string };
+    Body: approvals.DecisionInput;
+  }>(
+    "/v1/files/:fileId/reviews/:reviewId/steps/:step(\\d+)::decide",
+    {
+      schema: {
+        params: {
+          type: "object",
+          required: ["fileId", "reviewId", "step"],
+          properties: { fileId: uuid, reviewId: uuid, step: { type: "string", pattern: "^[1-9][0-9]?$" } },
+        },
+        body: {
+          type: "object",
+          required: ["decision", "expectedReviewVersion"],
+          additionalProperties: false,
+          properties: {
+            decision: { enum: ["approve", "return"] },
+            note: { type: "string", maxLength: 4500 },
+            expectedReviewVersion: { type: "integer", minimum: 1 },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const { actor } = await employee(req);
+      return approvals.decide(pool, req.params.fileId, req.params.reviewId, Number(req.params.step), req.body, actor, idemKey(req));
+    },
+  );
+
+  app.post<{ Params: FileParams & { reviewId: string }; Body: { reason: string } }>(
+    "/v1/files/:fileId/reviews/:reviewId([0-9a-f-]{36})::cancel",
+    {
+      schema: {
+        params: params("fileId", "reviewId"),
+        body: {
+          type: "object",
+          required: ["reason"],
+          additionalProperties: false,
+          properties: { reason: { type: "string", maxLength: 4500 } },
+        },
+      },
+    },
+    async (req) => {
+      const { actor } = await employee(req);
+      return approvals.cancelReview(pool, req.params.fileId, req.params.reviewId, req.body, actor);
+    },
+  );
 
   // ---------- internal: Transfer only (F03 upload reservations) ----------
 
